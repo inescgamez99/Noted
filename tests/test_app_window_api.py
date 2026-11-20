@@ -147,6 +147,27 @@ def test_un_fichero_inexistente_tambien_cae_a_espanol(tr_dirs):
     assert aw._detect_notes_language(aw.MINUTES_DIR / 'no.md') == 'es'
 
 
+# REGRESION (20/11/2026, Ricardo): con la sesion de Claude caducada quedaron minutas
+# minimas (sin palabras clave); «Generar minutas completas» las miro, no encontro
+# ninguna y las regenero en espanol aunque la reunion fue en ingles.
+@pytest.mark.parametrize('carpeta', ['minutes', 'processed', 'recordings'])
+def test_el_idioma_real_de_la_reunion_gana_al_texto_de_las_notas(tr_dirs, carpeta):
+    md = aw.MINUTES_DIR / '20261120_0946_Reunion.md'
+    md.write_text('## Resumen\n\nsin palabras clave\n', encoding='utf-8')
+    destino = {'minutes': aw.MINUTES_DIR, 'recordings': aw.RECORDINGS_DIR,
+               'processed': aw.RECORDINGS_DIR / 'processed'}[carpeta]
+    destino.mkdir(exist_ok=True)
+    (destino / '20261120_0946_Reunion_transcript.lang').write_text('en')
+    assert aw._detect_notes_language(md) == 'en'
+
+
+def test_un_idioma_sin_minutas_propias_cae_a_espanol(tr_dirs):
+    md = aw.MINUTES_DIR / '20261120_0946_Reunion.md'
+    md.write_text('## Meeting minutes\n\nAttendees: x\n', encoding='utf-8')
+    (aw.MINUTES_DIR / '20261120_0946_Reunion_transcript.lang').write_text('ca')
+    assert aw._detect_notes_language(md) == 'es'
+
+
 # ── Ajustes: semantica de fusion ─────────────────────────────────────────
 
 def test_sin_fichero_los_ajustes_traen_el_idioma_por_defecto(api, tr_dirs):
@@ -282,6 +303,19 @@ def test_las_reuniones_vienen_de_mas_nueva_a_mas_vieja(api, dos_reuniones):
     import time
     a, b = dos_reuniones
     os.utime(b, (time.time() - 10_000,) * 2)
+
+    titulos = [m['title'] for m in api.get_meetings()]
+    assert titulos.index('Titulo De Dentro') < titulos.index('Sin Titulo Dentro')
+
+
+def test_editar_una_reunion_no_la_cambia_de_sitio(api, dos_reuniones):
+    """Renombrar reescribe el .md (mtime nuevo). El orden es el de la fecha y hora del
+    nombre, no el de la ultima modificacion: si no, la editada saltaba al primer puesto."""
+    import os
+    import time
+    a, b = dos_reuniones
+    os.utime(a, (time.time() - 10_000,) * 2)
+    os.utime(b, (time.time(),) * 2)
 
     titulos = [m['title'] for m in api.get_meetings()]
     assert titulos.index('Titulo De Dentro') < titulos.index('Sin Titulo Dentro')

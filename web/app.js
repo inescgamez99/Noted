@@ -1540,6 +1540,17 @@ function _samePath(a, b) {
   return a && b && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
 }
 
+// Un título nuevo se refleja a la vez en el menú lateral, en la lista y en la cabecera.
+function applyMeetingTitle(path, title) {
+  const m = allMeetings.find(x => _samePath(x.path, path));
+  if (m) {
+    m.title = title;
+    renderSidebar(allMeetings);
+  }
+  const el = document.getElementById('detail-title-text');
+  if (el && _samePath(currentPath, path)) el.textContent = title;
+}
+
 // ── Vistas ────────────────────────────────────────────────────────────────────
 
 function showView(view) {
@@ -2174,12 +2185,7 @@ async function openMeeting(path) {
       if (next === current.trim()) return;
       const ok = await pywebview.api.rename_meeting(path, next);
       if (!ok) return;
-      if (titleEl) titleEl.textContent = next;
-      const m = allMeetings.find(x => x.path === path);
-      if (m) {
-        m.title = next.trim();
-        renderSidebar();
-      }
+      applyMeetingTitle(path, next.trim());
     });
   });
 
@@ -5737,6 +5743,7 @@ async function confirmRegen(path, ctxOverride) {
           }
           _regenPath = null;
           showToast(t('toast_regen_done'));
+          await refreshMeetingList();
           await openMeeting(path);
           return;
         }
@@ -5748,6 +5755,7 @@ async function confirmRegen(path, ctxOverride) {
         if (s.done) {
           _regenPath = null;
           showToast(s.error ? t('regen_stage_error') + ': ' + s.error : t('toast_regen_done'));
+          if (!s.error) await refreshMeetingList();
           if (!s.error && path === currentPath) await openMeeting(path);
           return;
         }
@@ -5757,6 +5765,7 @@ async function confirmRegen(path, ctxOverride) {
   _regenPath = null;
   if (bar.isConnected) _restoreRegenBar(bar);
   showToast(t('toast_regen_done'));
+  await refreshMeetingList();
   if (path === currentPath) await openMeeting(path);
 }
 

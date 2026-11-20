@@ -632,7 +632,7 @@ class AppAPI:
 
         seen_keys: set[tuple] = set()
 
-        for md in sorted(MINUTES_DIR.glob('*.md'), key=lambda p: p.stat().st_mtime, reverse=True):
+        for md in sorted(MINUTES_DIR.glob('*.md'), key=_meeting_order, reverse=True):
 
             cache_key = (str(md), md.stat().st_mtime)
 
@@ -4728,7 +4728,7 @@ class AppAPI:
 
         results = []
 
-        for md in sorted(MINUTES_DIR.glob('*.md'), key=lambda p: p.stat().st_mtime, reverse=True):
+        for md in sorted(MINUTES_DIR.glob('*.md'), key=_meeting_order, reverse=True):
 
             try:
 
@@ -4799,9 +4799,30 @@ class AppAPI:
 
 
 
+def _recorded_language(md_path: Path) -> str:
+    """Idioma real de la reunion (<stem>_transcript.lang, que escribe la transcripcion),
+    o '' si no se encuentra. Vive junto a las minutas, en processed/ o en recordings/."""
+    for folder in (md_path.parent, RECORDINGS_DIR / 'processed', RECORDINGS_DIR):
+        try:
+            lang = (folder / f'{md_path.stem}_transcript.lang').read_text().strip().lower()
+        except OSError:
+            continue
+        if lang:
+            return lang
+    return ''
+
+
 def _detect_notes_language(md_path: Path) -> str:
 
-    """Returns 'es' or 'en' by inspecting the first 600 chars of a minutes file."""
+    """'es' o 'en' (los idiomas que sabe generar el panel).
+
+    Primero el idioma con que se grabo la reunion; solo si no consta, se adivina por las
+    primeras 600 letras de las notas. Adivinar falla con unas minutas minimas (sin sesion de
+    Claude): no traen ninguna palabra clave y salian en espanol aunque la reunion fuera en ingles."""
+
+    recorded = _recorded_language(md_path)
+    if recorded:
+        return 'en' if recorded == 'en' else 'es'
 
     try:
 
@@ -4823,6 +4844,14 @@ def _detect_notes_language(md_path: Path) -> str:
 
 
 
+
+
+def _meeting_order(md: Path) -> tuple:
+    """Orden del listado: fecha y hora del nombre (YYYYMMDD_HHMM); la ultima
+    modificacion solo desempata. Editar o renombrar reescribe el .md y, ordenando
+    por mtime, la reunion editada saltaba al primer puesto del dia."""
+    m = re.match(r'\d{8}_\d{4}', md.stem)
+    return (m.group(0) if m else '', md.stat().st_mtime)
 
 
 def _parse_stem(stem: str) -> dict:
