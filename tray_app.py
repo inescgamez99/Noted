@@ -136,7 +136,8 @@ _STR = {
         ctx_cancel='Cancelar',
         cap_menu='Capturar pantalla de Teams',
         cap_saved='Captura guardada en el minuto {time}.',
-        cap_no_window='No encuentro la ventana de la reunion de Teams: no se ha guardado nada.',
+        cap_no_window=('No encuentro la ventana de la reunion de Teams: no se ha guardado nada. '
+                       'Si la reunion tiene un dialogo abierto, cierralo y vuelve a capturar.'),
         cap_minimized='La ventana de Teams esta minimizada: abrela y vuelve a capturar.',
         cap_covered='Otra ventana tapa la de la reunion: pon la reunion delante y vuelve a capturar.',
         cap_blocked='Teams no deja capturar esta reunion: no se ha guardado nada.',
@@ -204,7 +205,8 @@ _STR = {
         ctx_cancel='Cancel',
         cap_menu='Capture Teams screen',
         cap_saved='Screenshot saved at {time}.',
-        cap_no_window='Teams meeting window not found: nothing was saved.',
+        cap_no_window=('Teams meeting window not found: nothing was saved. '
+                       'If the meeting has a dialog open, close it and capture again.'),
         cap_minimized='The Teams window is minimized: restore it and capture again.',
         cap_covered='Another window covers the meeting: bring the meeting to the front and capture again.',
         cap_blocked='Teams blocks screenshots in this meeting: nothing was saved.',
@@ -224,6 +226,13 @@ log = logging.getLogger(__name__)
 
 # Cada cuanto se mira el disco mientras se graba (ver disk_guard).
 DISK_CHECK_EVERY_S = 20.0
+# El nombre de la reunion de una grabacion sin nombre (_note_teams_title): cada
+# cuanto se busca la ventana de la reunion (la primera vez; luego el doble cada
+# vez, hasta el maximo), y, sin UI Automation, cuanto se espera antes de quedarse
+# con el titulo que ve el detector.
+_TITLE_LOOKUP_EVERY_S = 5.0
+_TITLE_LOOKUP_MAX_S = 60.0
+_TITLE_FALLBACK_AFTER_S = 60.0
 # Una transcripcion apartada por una grabacion (ver _defer_reason) mira cada
 # tanto si ya puede seguir.
 DEFER_RECHECK_S = 10.0
@@ -851,23 +860,80 @@ class TrayApp:
                 except Exception as e:
                     log.warning(f"No se pudo comprobar el disco: {e}")
 
+    # _note_teams_title: una busqueda a la vez, y cada vez mas espaciadas.
+    _title_lookup_busy = False
+    _title_next_lookup = 0.0
+    _title_lookup_wait = _TITLE_LOOKUP_EVERY_S
+    _title_lookup_path = None
+
     def _note_teams_title(self):
         """Apunta junto a la grabacion en curso (<stem>.title) el nombre de su
         reunion de Teams cuando el nombre del fichero no lo lleva: "Grabar
         ahora", o el aviso de Teams aceptado con una grabacion ya en marcha. El
         28/10/2026 dos reuniones asi se quedaron como "Reunion" al fallar Claude.
-        Vale el primero: un cambio de titulo a mitad suele ser otra ventana."""
+        Vale el primero que se apunta. Solo con una llamada de Teams en curso, y en
+        un hilo aparte (_lookup_teams_title): preguntar a Teams puede tardar
+        segundos, y quien llama es el ticker, que escribe el estado cada segundo.
+        Cada busqueda sin resultado espera el doble que la anterior, hasta
+        _TITLE_LOOKUP_MAX_S: con la reunion minimizada toda la llamada no se
+        pregunta a Teams cada 5 s."""
         path = self._recording_path
         if path is None or self._stem_meeting_name(path.stem):
             return
-        name = getattr(self._detector, 'current_meeting_name', None)
-        if not isinstance(name, str) or not self._is_meeting_title(name):
+        if not getattr(self._detector, 'in_call', False):
             return
-        sidecar = path.with_suffix('.title')
-        if sidecar.exists():
+        if path.with_suffix('.title').exists():
             return
-        sidecar.write_text(name.strip(), encoding='utf-8')
-        log.info(f"Título de Teams para {path.name}: {name.strip()}")
+        if path != self._title_lookup_path:
+            self._title_lookup_path, self._title_lookup_wait = path, _TITLE_LOOKUP_EVERY_S
+        now = time.monotonic()
+        if self._title_lookup_busy or now < self._title_next_lookup:
+            return
+        self._title_lookup_busy = True
+        self._title_next_lookup = now + self._title_lookup_wait
+        self._title_lookup_wait = min(self._title_lookup_wait * 2, _TITLE_LOOKUP_MAX_S)
+        threading.Thread(target=self._lookup_teams_title, args=(path,),
+                         daemon=True, name='TeamsTitle').start()
+
+    def _lookup_teams_title(self, path: Path):
+        """El nombre es el de la ventana que tiene el boton de salir de la reunion,
+        no el que ve el detector: el detector toma el titulo de la ventana de Teams
+        de mas arriba con forma de reunion, y puede ser un chat. EL CASO
+        (30/11/2026): apunto el chat "Comunidades y espacio propio" y la reunion
+        salio con su nombre, sin participantes de Outlook y sin capturas. Si la
+        reunion aun dice "Union a la reunion", se espera a la siguiente vuelta; si
+        ninguna ventana tiene el boton (minimizada, o un dialogo lo tapa), tambien.
+        Solo si UI Automation no puede preguntar, el del detector, como antes, y
+        pasado _TITLE_FALLBACK_AFTER_S de grabacion: un fallo pasajero de COM no
+        basta para apuntar el titulo de un chat."""
+        try:
+            import teams_detector
+            status, name = teams_detector.meeting_window_name()
+            source = 'la ventana de la reunion'
+            if status == 'found':
+                if not isinstance(name, str) or not self._is_meeting_title(name):
+                    return
+            elif status == 'no_uia':
+                started = self._recording_start
+                if not started or time.time() - started < _TITLE_FALLBACK_AFTER_S:
+                    return
+                name = getattr(self._detector, 'current_meeting_name', None)
+                source = 'el detector, sin UI Automation'
+                if not isinstance(name, str) or not self._is_meeting_title(name):
+                    return
+            else:
+                return
+            if self._recording_path != path:        # la grabacion acabo mientras se buscaba
+                return
+            sidecar = path.with_suffix('.title')
+            if sidecar.exists():
+                return
+            sidecar.write_text(name.strip(), encoding='utf-8')
+            log.info(f"Título de Teams para {path.name}: {name.strip()} ({source})")
+        except Exception as e:
+            log.warning(f"No se pudo apuntar el título de la reunión: {e}")
+        finally:
+            self._title_lookup_busy = False
 
     def _check_disk(self):
         """Disco libre mientras se graba (ver disk_guard). El 26/10/2026 se lleno
@@ -1432,8 +1498,10 @@ class TrayApp:
     # Titulos de ventanas pasajeras de Teams, no nombres de reunion: con ellos no
     # se puede decir que dos llamadas sean la misma. 20/10/2026: una reunion
     # grabada como 'Unión a la reunión' hizo preguntar "Misma reunión
-    # detectada" al unirse a otra llamada distinta.
+    # detectada" al unirse a otra llamada distinta. 'Meeting join' es la de
+    # Teams en ingles (medido el 30/11/2026).
     _TRANSIENT_TITLES = ('Unión a la reunión', 'Unirse a la reunión', 'Join meeting', 'Joining meeting',
+                         'Meeting join',
                          'Barra de control de uso compartido', 'Sharing control bar',
                          'Vista compacta de la reunión', 'Meeting compact view')
     # Nombres que la app da a una grabacion sin reunion detras: no son titulos.
@@ -2269,6 +2337,9 @@ class TrayApp:
         import teams_detector
         s = _STR.get(get_ui_language(), _STR['en'])
         name = self._recording_meeting_name(rec_path)
+        # El nombre solo cuenta si ninguna ventana tiene el boton de salir. El del
+        # detector no se usa: es el titulo de la ventana de mas arriba, y puede ser
+        # un chat (el 30/11/2026 lo fue).
         hwnd = teams_detector.find_meeting_window(name)
         if not hwnd:
             log.info(f"Captura de {rec_path.name}: no hay ventana de reunion de Teams")
