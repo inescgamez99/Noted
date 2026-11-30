@@ -262,6 +262,115 @@ def meeting_window_name() -> tuple[str, str | None]:
     return how, None
 
 
+# Mientras el usuario presenta, Teams pinta un borde alrededor de lo que comparte:
+# una ventana suya sin titulo de esta clase, cuyo marco es el monitor compartido o
+# el de la ventana compartida (medido el 30/11/2026 en el Teams nuevo). No esta
+# documentada: si Teams la cambia, shared_area no ve nada y se captura la reunion.
+_SHARE_BORDER_CLASS = 'ScreenBorderWindow'
+_FRAME_TOLERANCE = 2
+
+
+def _teams_family_pids() -> set[int]:
+    """Los procesos de Teams, tambien ms-teams_modulehost.exe, que lleva las
+    llamadas desde enero de 2026 (MC1189656)."""
+    try:
+        import psutil
+        return {p.pid for p in psutil.process_iter(['name'])
+                if (name := (p.info['name'] or '').lower()) in _TEAMS_PROCESSES or name.startswith('ms-teams')}
+    except Exception:
+        return set()
+
+
+def _same_rect(a, b) -> bool:
+    return all(abs(x - y) <= _FRAME_TOLERANCE for x, y in zip(a, b, strict=True))
+
+
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x8
+
+
+def _first_below(win32gui, win32process, screen_capture, order: list[int], pids: set[int]) -> int | None:
+    """La primera ventana de verdad debajo del borde: se saltan las que no tienen
+    titulo y las de Teams que no salen en las capturas (su barra, su vista
+    compacta). Ninguna otra: si la compartida esta minimizada o no es la de justo
+    debajo, buscar mas abajo daria otra con el mismo marco."""
+    for hwnd in order:
+        try:
+            if not win32gui.GetWindowText(hwnd):
+                continue
+            if (win32process.GetWindowThreadProcessId(hwnd)[1] in pids
+                    and screen_capture.excluded_from_capture(hwnd)):
+                continue
+        except Exception:
+            continue
+        return hwnd
+    return None
+
+
+def shared_area() -> tuple[str, int | None, tuple[int, int, int, int]] | None:
+    """Lo que el usuario esta presentando en Teams, o None si no presenta (o no se
+    sabe que): ('screen', None, rect) si comparte un monitor; ('window', hwnd,
+    rect) si comparte una ventana. En pixeles reales. Cuando otro presenta no hay
+    borde: la ventana de la reunion ya lo muestra.
+
+    Pantalla si el borde va siempre encima (topmost). Si no, la ventana compartida
+    es la de justo DEBAJO del borde en orden Z (_first_below), y tiene que tener
+    su marco: Teams lo pone encima de ella. Por el marco solo no basta: dos
+    ventanas maximizadas en un monitor tienen el mismo. EL CASO (30/11/2026):
+    compartiendo el calendario de Teams, el marco tambien era el de Edge, que
+    estaba detras, y se habria guardado Edge, que los asistentes no veian. Puede
+    ser una ventana de Teams. Si no es ella, None: no se copia una zona a ciegas."""
+    pids = _teams_family_pids()
+    if not pids:
+        return None
+    try:
+        import win32gui
+        import win32process
+
+        import screen_capture
+    except ImportError:
+        return None
+    order: list[int] = []
+    border: list[int] = []
+
+    def cb(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            if (not border and win32gui.GetClassName(hwnd) == _SHARE_BORDER_CLASS
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] in pids):
+                border.append(hwnd)
+            elif border:
+                order.append(hwnd)                  # las que estan debajo del borde
+        except Exception:
+            pass
+
+    previous = screen_capture._thread_dpi_aware()
+    try:
+        win32gui.EnumWindows(cb, None)              # en orden Z: la primera es la de arriba
+        if not border:
+            return None
+        rect = screen_capture.frame_rect(border[0])
+        if not rect or rect[2] <= rect[0] or rect[3] <= rect[1]:
+            return None
+        # Compartiendo una pantalla, el borde va siempre encima de todo; con una
+        # ventana, justo encima de ella (medido). Por el tamano no se sabe: una
+        # ventana a pantalla completa (el modo diapositivas) mide lo que el monitor,
+        # y copiar el monitor guardaria lo que se le ponga delante.
+        if win32gui.GetWindowLong(border[0], _GWL_EXSTYLE) & _WS_EX_TOPMOST:
+            return 'screen', None, rect
+        shared = _first_below(win32gui, win32process, screen_capture, order, pids)
+        if shared is not None and not win32gui.IsIconic(shared):
+            frame = screen_capture.frame_rect(shared)
+            if frame and _same_rect(rect, frame):
+                return 'window', shared, rect
+        log.info(f"Se presenta una ventana {rect}, pero la de debajo del borde no es ella: "
+                 "no se sabe cual, y no se captura")
+        return None
+    finally:
+        screen_capture._restore_dpi(previous)
+
+
 def _check_window_titles(pids: list[int]) -> tuple[bool, bool, str | None, list[str]]:
     """Returns (classic_match, teams2_match, meeting_name, candidates).
     classic_match: keyword found ('in a call', etc.) — reliable alone.

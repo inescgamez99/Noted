@@ -136,6 +136,9 @@ _STR = {
         ctx_cancel='Cancelar',
         cap_menu='Capturar pantalla de Teams',
         cap_saved='Captura guardada en el minuto {time}.',
+        cap_saved_shared='Captura de lo que presentas guardada en el minuto {time}.',
+        cap_shared_covered='Otra ventana tapa la que presentas: ponla delante y vuelve a capturar.',
+        cap_shared_blocked='Lo que presentas sale en negro: no se ha guardado nada.',
         cap_no_window=('No encuentro la ventana de la reunion de Teams: no se ha guardado nada. '
                        'Si la reunion tiene un dialogo abierto, cierralo y vuelve a capturar.'),
         cap_minimized='La ventana de Teams esta minimizada: abrela y vuelve a capturar.',
@@ -205,6 +208,9 @@ _STR = {
         ctx_cancel='Cancel',
         cap_menu='Capture Teams screen',
         cap_saved='Screenshot saved at {time}.',
+        cap_saved_shared='Screenshot of what you are presenting saved at {time}.',
+        cap_shared_covered='Another window covers the one you are presenting: bring it to the front and capture again.',
+        cap_shared_blocked='What you are presenting comes out black: nothing was saved.',
         cap_no_window=('Teams meeting window not found: nothing was saved. '
                        'If the meeting has a dialog open, close it and capture again.'),
         cap_minimized='The Teams window is minimized: restore it and capture again.',
@@ -2337,28 +2343,43 @@ class TrayApp:
         import teams_detector
         s = _STR.get(get_ui_language(), _STR['en'])
         name = self._recording_meeting_name(rec_path)
-        # El nombre solo cuenta si ninguna ventana tiene el boton de salir. El del
-        # detector no se usa: es el titulo de la ventana de mas arriba, y puede ser
-        # un chat (el 30/11/2026 lo fue).
-        hwnd = teams_detector.find_meeting_window(name)
-        if not hwnd:
-            log.info(f"Captura de {rec_path.name}: no hay ventana de reunion de Teams")
-            self._notify('Noted ⚠', s['cap_no_window'])
-            return None
+        # Presentando, lo que se presenta: la ventana de la reunion solo dice que
+        # se comparte, o Teams la minimiza (medido el 30/11/2026).
         try:
-            shot = screen_capture.capture(hwnd)
+            shared = teams_detector.shared_area()
+        except Exception as e:      # sin esto, un fallo de Windows mataba la captura sin aviso
+            log.warning(f"No se pudo saber si se esta presentando ({e}): se captura la reunion")
+            shared = None
+        hwnd = None
+        if shared:
+            log.info(f"Captura de {rec_path.name}: se esta presentando ({shared[0]})")
+        else:
+            # El nombre solo cuenta si ninguna ventana tiene el boton de salir. El
+            # del detector no se usa: es el titulo de la ventana de mas arriba, y
+            # puede ser un chat (el 30/11/2026 lo fue).
+            hwnd = teams_detector.find_meeting_window(name)
+            if not hwnd:
+                log.info(f"Captura de {rec_path.name}: no hay ventana de reunion de Teams")
+                self._notify('Noted ⚠', s['cap_no_window'])
+                return None
+        try:
+            shot = screen_capture.capture_shared(*shared) if shared else screen_capture.capture(hwnd)
             seconds = time.time() - started if started else 0
             png = screen_capture.save(shot.image, rec_path, seconds, shot.title or name, shot.method)
         except screen_capture.CaptureError as e:
             log.info(f"Captura de {rec_path.name} no guardada: {e.reason}")
-            self._notify('Noted ⚠', s[f'cap_{e.reason}'])
+            # Los avisos de la reunion ("pon la reunion delante") no sirven para lo
+            # que se presenta.
+            key = f'cap_shared_{e.reason}' if shared and f'cap_shared_{e.reason}' in s else f'cap_{e.reason}'
+            self._notify('Noted ⚠', s[key])
             return None
         except Exception as e:
             log.warning(f"Captura de {rec_path.name} fallida: {e}")
             self._notify('Noted ⚠', s['cap_failed'])
             return None
         log.info(f"Captura guardada: {png.name} ({shot.method}, ventana «{shot.title}»)")
-        self._notify('Noted', s['cap_saved'].format(time=screen_capture.stamp(seconds).replace('-', ':')))
+        saved = s['cap_saved_shared' if shared else 'cap_saved']
+        self._notify('Noted', saved.format(time=screen_capture.stamp(seconds).replace('-', ':')))
         return png
 
     def _add_context(self):

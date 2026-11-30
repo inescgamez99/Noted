@@ -264,6 +264,10 @@ def sin_ui_automation_de_verdad(monkeypatch):
         raise OSError('UI Automation no disponible en los tests')
 
     monkeypatch.setattr(teams_detector, '_uia_client', sin_uia)
+    # Ni mira si quien corre la suite esta presentando (shared_area): con Teams
+    # compartiendo, cada "Capturar" de los tests iria por ahi. Los tests de
+    # presentar ponen un doble.
+    monkeypatch.setattr(teams_detector, '_teams_family_pids', lambda: set())
 
 
 @pytest.fixture(autouse=True)
