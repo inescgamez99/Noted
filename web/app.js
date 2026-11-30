@@ -333,10 +333,14 @@ const T = {
     btn_detect_projects: 'Re-detectar proyectos',
     toast_detecting: 'Detectando proyectos en segundo plano…',
     toast_meeting_moved: name => `Movida a «${name}»`,
+    toast_project_confirmed: name => `Confirmada en «${name}»`,
+    toast_project_unconfirmed: 'Vuelve a estar por confirmar',
+    project_confirm: 'Confirmar',
+    project_confirm_tip: 'Noted adivinó el proyecto por el título: confírmalo para archivar la reunión en su carpeta',
     toast_project_move_failed: 'No se pudo cambiar el proyecto',
     toast_undo: 'Deshacer',
     tag_filter_tip: 'Ver solo las reuniones de este proyecto',
-    tag_guess_tip: 'Por confirmar: Noted lo adivinó por el título y no la archiva hasta confirmarlo',
+    tag_guess_tip: 'Por confirmar: Noted lo adivinó por el título y no la archiva hasta confirmarlo (con «Confirmar», en la reunión)',
     tag_deleted_tip: 'Este proyecto ya no existe',
     filter_chip: name => `Proyecto: ${name}`,
     filter_clear: 'Quitar filtro',
@@ -792,10 +796,14 @@ const T = {
     btn_detect_projects: 'Re-detect projects',
     toast_detecting: 'Detecting projects in background…',
     toast_meeting_moved: name => `Moved to "${name}"`,
+    toast_project_confirmed: name => `Confirmed in "${name}"`,
+    toast_project_unconfirmed: 'Back to unconfirmed',
+    project_confirm: 'Confirm',
+    project_confirm_tip: 'Noted guessed the project from the title: confirm it to file the meeting in its folder',
     toast_project_move_failed: "Couldn't change the project",
     toast_undo: 'Undo',
     tag_filter_tip: "Show only this project's meetings",
-    tag_guess_tip: 'To confirm: Noted guessed it from the title and does not file it until confirmed',
+    tag_guess_tip: 'To confirm: Noted guessed it from the title and does not file it until confirmed (with "Confirm", in the meeting)',
     tag_deleted_tip: 'This project no longer exists',
     filter_chip: name => `Project: ${name}`,
     filter_clear: 'Clear filter',
@@ -1254,10 +1262,14 @@ const T = {
     btn_detect_projects: 'Re-detectar projectes',
     toast_detecting: 'Detectant projectes en segon pla…',
     toast_meeting_moved: name => `Moguda a «${name}»`,
+    toast_project_confirmed: name => `Confirmada a «${name}»`,
+    toast_project_unconfirmed: 'Torna a estar per confirmar',
+    project_confirm: 'Confirmar',
+    project_confirm_tip: "Noted ha endevinat el projecte pel títol: confirma'l per arxivar la reunió a la seva carpeta",
     toast_project_move_failed: "No s'ha pogut canviar el projecte",
     toast_undo: 'Desfés',
     tag_filter_tip: "Mostra només les reunions d'aquest projecte",
-    tag_guess_tip: "Per confirmar: Noted ho ha endevinat pel títol i no l'arxiva fins que es confirmi",
+    tag_guess_tip: "Per confirmar: Noted ho ha endevinat pel títol i no l'arxiva fins que es confirmi (amb «Confirmar», a la reunió)",
     tag_deleted_tip: 'Aquest projecte ja no existeix',
     filter_chip: name => `Projecte: ${name}`,
     filter_clear: 'Treu el filtre',
@@ -1566,6 +1578,10 @@ async function refreshMeetingList() {
   if (currentPath && !meetings.some(m => _samePath(m.path, currentPath))) {
     currentPath = null;
     document.getElementById('main-panel').innerHTML = '';
+  } else if (currentPath) {
+    // Una redeteccion pudo resolver la suposicion: su "Confirmar", al dia.
+    const confirm = document.getElementById('btn-confirm-project');
+    if (confirm) confirm.hidden = !_isProjectGuess(meetings.find(m => _samePath(m.path, currentPath)));
   }
 }
 
@@ -1866,10 +1882,48 @@ function _wireProjectDrag(list) {
 // suelta fácil en la sección de al lado.
 const MOVE_UNDO_MS = 6000;
 
+// Una suposición por el título (la etiqueta con "?"): no se archiva en la carpeta
+// del proyecto hasta que el usuario la confirma. Solo si el proyecto existe: una
+// confirmada en uno borrado quedaría en él para siempre (lo manual no se redetecta).
+function _isProjectGuess(m) {
+  return !!(m && m.project_id && m.project_id !== 'none' && m.project_source === 'title'
+            && allProjects.some(p => p.id === m.project_id));
+}
+
+// La copia a la carpeta del proyecto que espera al "Deshacer" es la de la última
+// acción sobre esa reunión: cada movimiento, confirmación o deshacer cambia su
+// número, y una espera con un número viejo no copia. Mirar el estado no basta:
+// confirmar, deshacer y confirmar en 6 s dejaba el estado igual, y la primera
+// espera copiaba dentro del plazo de la segunda.
+const _moveSeq = Object.create(null);
+function _nextMoveSeq(path) {
+  const key = String(path).replace(/\\/g, '/').toLowerCase();
+  return (_moveSeq[key] = (_moveSeq[key] || 0) + 1);
+}
+function _isLastMove(path, seq) {
+  return _moveSeq[String(path).replace(/\\/g, '/').toLowerCase()] === seq;
+}
+
+async function _exportMeeting(path, quiet = false) {
+  try {
+    if ((await pywebview.api.export_to_project(path)) === '' && !quiet) showToast(t('toast_export_ok'));
+  } catch (_) {}
+}
+
+// "Confirmar", en la cabecera de una reunión adivinada.
+function confirmMeetingProject() {
+  const m = allMeetings.find(x => _samePath(x.path, currentPath));
+  if (_isProjectGuess(m)) moveMeetingToProject(m.path, m.project_id);
+}
+
 async function moveMeetingToProject(path, projectId) {
   const pid = projectId || 'none';
   const m = allMeetings.find(x => _samePath(x.path, path));
-  if ((m?.project_id || 'none') === pid) return;
+  // A su mismo proyecto, solo si era una suposición: es confirmarla. El 30/11/2026
+  // una adivinada no se podía confirmar (soltarla en su sección no hacía nada, y
+  // elegir el mismo proyecto en el desplegable no lo cambia).
+  const confirming = (m?.project_id || 'none') === pid;
+  if (confirming && !_isProjectGuess(m)) return;
   // Como estaba, tal cual: deshacer no lo convierte en una elección manual.
   const before = m ? { project_id: m.project_id || '', project_source: m.project_source || '' } : null;
   // Antes del await: un segundo movimiento seguido parte ya de este.
@@ -1882,32 +1936,34 @@ async function moveMeetingToProject(path, projectId) {
     showToast(t('toast_project_move_failed'));
     return;
   }
+  const seq = _nextMoveSeq(path);
   _rerenderSidebar();
   _showMeetingProject(path, pid);
-  showToast(t('toast_meeting_moved', _projectName(pid)), before ? {
-    action: t('toast_undo'), ms: MOVE_UNDO_MS, onAction: () => _restoreMeetingProject(path, before),
+  showToast(t(confirming ? 'toast_project_confirmed' : 'toast_meeting_moved', _projectName(pid)), before ? {
+    action: t('toast_undo'), ms: MOVE_UNDO_MS, onAction: () => _restoreMeetingProject(path, before, confirming),
   } : undefined);
   // La copia a la carpeta del proyecto espera a que pase el "Deshacer": deshacer
   // no borraría lo ya copiado en la carpeta de otro cliente.
   if (pid !== 'none') {
-    setTimeout(async () => {
-      const now = allMeetings.find(x => _samePath(x.path, path));
-      if (now && (now.project_id || 'none') !== pid) return;   // deshecho o movida otra vez
-      try {
-        if ((await pywebview.api.export_to_project(path)) === '') showToast(t('toast_export_ok'));
-      } catch (_) {}
-    }, before ? MOVE_UNDO_MS : 0);
+    setTimeout(() => { if (_isLastMove(path, seq)) _exportMeeting(path); }, before ? MOVE_UNDO_MS : 0);
   }
 }
 
-async function _restoreMeetingProject(path, before) {
+async function _restoreMeetingProject(path, before, unconfirm = false) {
   const ok = await pywebview.api.restore_meeting_project(path, before.project_id, before.project_source);
   if (!ok) { showToast(t('toast_project_move_failed')); return; }
+  _nextMoveSeq(path);                       // la copia que esperaba ya no toca
   const m = allMeetings.find(x => _samePath(x.path, path));
   if (m) Object.assign(m, before);
   _rerenderSidebar();
   _showMeetingProject(path, before.project_id);
-  showToast(t('toast_meeting_moved', _projectName(before.project_id || 'none')));
+  showToast(unconfirm ? t('toast_project_unconfirmed')
+                      : t('toast_meeting_moved', _projectName(before.project_id || 'none')));
+  // Lo que vuelve, si estaba archivado, a su carpeta: su copia pudo no hacerse
+  // nunca (confirmada y movida a otro antes de que pasara el plazo).
+  if (m && m.project_source !== 'title' && allProjects.some(p => p.id === m.project_id)) {
+    _exportMeeting(path, true);
+  }
 }
 
 function _projectName(pid) {
@@ -1915,11 +1971,14 @@ function _projectName(pid) {
   return allProjects.find(p => p.id === pid)?.name || pid;
 }
 
-// El desplegable de la cabecera, si la reunión movida es la que está abierta.
+// El desplegable de la cabecera y su "Confirmar", si la reunión movida es la que
+// está abierta.
 function _showMeetingProject(path, projectId) {
   if (!_samePath(path, currentPath)) return;
   const sel = document.getElementById('meeting-project-select');
   if (sel) sel.value = projectId && projectId !== 'none' ? projectId : '';
+  const confirm = document.getElementById('btn-confirm-project');
+  if (confirm) confirm.hidden = !_isProjectGuess(allMeetings.find(x => _samePath(x.path, path)));
 }
 
 // Redibuja lo que se ve: con una búsqueda escrita, sus resultados, no la lista
@@ -2220,6 +2279,7 @@ async function openMeeting(path) {
             <span class="detail-project-wrap">
               <label class="detail-project-label">${t('project_label')}</label>
               <select class="detail-project-select" id="meeting-project-select" onchange="onMeetingProjectChange(this.value)">${projOptions}</select>
+              <button class="detail-project-confirm" id="btn-confirm-project" onclick="confirmMeetingProject()" title="${escHtml(t('project_confirm_tip'))}"${_isProjectGuess(meeting) ? '' : ' hidden'}>${t('project_confirm')}</button>
             </span>
           </div>
         </div>

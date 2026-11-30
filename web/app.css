@@ -245,6 +245,14 @@ html, body { height: 100%; overflow: hidden; font-family: 'Inter', 'Segoe UI', s
   cursor: pointer; outline: none; transition: border-color 0.15s;
 }
 .detail-project-select:focus { border-color: var(--accent); }
+/* "Confirmar" un proyecto adivinado por el título (la etiqueta con "?"). */
+.detail-project-confirm {
+  font-size: 12px; font-weight: 600; padding: 3px 9px; border: 1px solid var(--accent);
+  border-radius: var(--radius); background: transparent; color: var(--accent);
+  cursor: pointer; transition: background 0.15s, color 0.15s;
+}
+.detail-project-confirm:hover { background: var(--accent); color: #fff; }
+.detail-project-confirm[hidden] { display: none; }
 .detail-actions-bar { display: flex; gap: 8px; flex-shrink: 0; margin-left: 16px; align-items: center; }
 
 /* More dropdown */

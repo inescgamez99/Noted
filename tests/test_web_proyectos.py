@@ -16,6 +16,10 @@ LO QUE ESTOS TESTS PROTEGEN
 4. Soltar solo acepta una reunion de la lista (su tipo propio), no texto de fuera.
 5. Las tarjetas abren la reunion por su ruta, no por un indice que una busqueda
    desajustaba (el clic y "Eliminar" caian en otra reunion).
+6. Un proyecto adivinado por el titulo (la etiqueta "?") se confirma con
+   "Confirmar" en la cabecera o soltando la reunion en su propia seccion; el
+   30/11/2026 no habia forma. Deshacer la deja otra vez por confirmar, y solo
+   confirmada se copia a la carpeta del proyecto.
 
 Como en test_web_rename_modal.py: las funciones reales de app.js con un DOM
 minimo, y el test se salta si no hay Node.
@@ -79,7 +83,9 @@ const list = fakeEl({
 });
 const select = { value: 'zeta' };
 const search = { value: scenario === 'buscando' ? 'uno' : '' };
-const els = { 'meetings-list': list, 'meeting-project-select': select, 'search-input': search };
+const confirmBtn = { hidden: false };
+const els = { 'meetings-list': list, 'meeting-project-select': select, 'search-input': search,
+              'btn-confirm-project': confirmBtn };
 
 const allProjects = [
   { id: 'zeta', name: 'Zeta' }, { id: 'alfa', name: 'Alfa' }, { id: 'vacio', name: 'Vacio' },
@@ -110,7 +116,7 @@ const fn = new Function(
   'document', 'pywebview', 'allProjects', 'allMeetings', '_projectGroupCollapsed', 'currentPath',
   't', 'escHtml', '_projectColor', 'openMeeting', '_showMeetingContextMenu', 'renderSidebar',
   'onSearch', '_samePath', 'showToast', 'setTimeout',
-  code + '; return {renderSidebarByProject, moveMeetingToProject};')(
+  code + '; return {renderSidebarByProject, moveMeetingToProject, confirmMeetingProject, _isProjectGuess};')(
   { getElementById: id => els[id] }, { api }, allProjects, allMeetings, collapsed, 'C:\\m\\1.md',
   t, escHtml, () => '#000', p => opened.push(p), () => {}, () => {},
   q => searches.push(q), samePath, (msg, opts) => toasts.push({ msg, opts }),
@@ -156,6 +162,41 @@ function sections(html) {
     await runTimers();                                               // sin deshacer: exporta
     console.log(JSON.stringify({ calls, restores, exports, after, undone, plazo, searches,
       toast: toast.msg, action: toast.opts.action, undoToast: toasts[1].msg, undoToastHasAction: !!toasts[1].opts }));
+  } else if (scenario === 'confirmar') {
+    fn.confirmMeetingProject();                                      // la abierta: 1.md, adivinada en Zeta
+    await tick(); await tick();
+    const after = { project: allMeetings[0].project_id, source: allMeetings[0].project_source, hidden: confirmBtn.hidden };
+    const toast = toasts[0];
+    await toast.opts.onAction();                                     // Deshacer
+    const undone = { project: allMeetings[0].project_id, source: allMeetings[0].project_source, hidden: confirmBtn.hidden };
+    await runTimers();                                               // deshecha: no se copia
+    await fn.moveMeetingToProject('C:\\m\\1.md', 'zeta');           // soltarla en su seccion: confirma
+    await runTimers();                                               // confirmada: se copia
+    await fn.moveMeetingToProject('C:\\m\\2.md', 'alfa');           // no era una suposicion: nada
+    await fn.moveMeetingToProject('C:\\m\\4.md', '');               // sin proyecto a sin proyecto: nada
+    allMeetings[4].project_source = 'title';                         // adivinada en un proyecto borrado
+    await fn.moveMeetingToProject('C:\\m\\5.md', 'borrado');        // no se confirma en uno borrado
+    fn.confirmMeetingProject();                                      // ya confirmada: nada
+    await tick(); await tick();
+    const guess = [allMeetings[0], { project_id: 'zeta', project_source: 'title' },
+                   { project_id: 'none', project_source: 'title' }, { project_id: 'zeta', project_source: '' },
+                   { project_id: 'borrado', project_source: 'title' }, null].map(fn._isProjectGuess);
+    console.log(JSON.stringify({ calls, restores, exports, after, undone, guess, toast: toast.msg,
+      action: toast.opts.action, undoToast: toasts[1].msg, toasts: toasts.length }));
+  } else if (scenario === 'carrera') {
+    fn.confirmMeetingProject(); await tick(); await tick();          // espera 0
+    await toasts[0].opts.onAction();                                 // deshacer
+    fn.confirmMeetingProject(); await tick(); await tick();          // espera 1
+    await timers[0].f(); await tick();                               // vence la primera
+    const trasPrimera = exports.length;
+    await timers[1].f(); await tick();                               // vence la segunda
+    const trasSegunda = exports.length;
+    await fn.moveMeetingToProject('C:\\m\\1.md', 'alfa');           // espera 2: movida a otro
+    await toasts[toasts.length - 1].opts.onAction(); await tick();  // deshacer: vuelve confirmada
+    const trasDeshacer = exports.length;
+    await timers[2].f(); await tick();                               // la de alfa ya no toca
+    console.log(JSON.stringify({ trasPrimera, trasSegunda, trasDeshacer, exports: exports.length,
+      final: `${allMeetings[0].project_id}/${allMeetings[0].project_source}` }));
   } else if (scenario === 'fallo') {
     select.value = 'alfa';                                           // el desplegable ya lo muestra
     await fn.moveMeetingToProject('C:\\m\\1.md', 'alfa');
@@ -227,6 +268,41 @@ def test_mover_y_deshacer_deja_la_reunion_como_estaba():
     assert out['plazo'] == [6000], "la copia a la carpeta espera a que pase el deshacer"
     assert out['exports'] == ['C:\\m\\1.md'], "deshecha no se copia; sin deshacer, si"
     assert out['searches'] == []
+
+
+def test_un_proyecto_adivinado_se_confirma_y_se_puede_deshacer():
+    out = _run('confirmar')
+    assert out['calls'] == [['C:\\m\\1.md', 'zeta'], ['C:\\m\\1.md', 'zeta']], \
+        "con Confirmar y soltandola en su seccion; nada en las que no eran una suposicion ni en un borrado"
+    assert out['after'] == {'project': 'zeta', 'source': 'manual', 'hidden': True}, \
+        "confirmada: manual, y el boton desaparece"
+    assert out['toast'] == 'toast_project_confirmed:Zeta' and out['action'] == 'toast_undo'
+    assert out['restores'] == [['C:\\m\\1.md', 'zeta', 'title']]
+    assert out['undone'] == {'project': 'zeta', 'source': 'title', 'hidden': False}, \
+        "deshacer la deja por confirmar, con su boton"
+    assert out['undoToast'] == 'toast_project_unconfirmed'
+    assert out['exports'] == ['C:\\m\\1.md'], "solo la confirmada se copia a la carpeta del proyecto"
+    assert out['toasts'] == 3
+    assert out['guess'] == [False, True, False, False, False, False], \
+        "ni la confirmada, ni sin proyecto, ni la detectada, ni en un proyecto borrado"
+
+
+def test_la_copia_es_la_de_la_ultima_accion():
+    """Revision del 30/11/2026: la espera miraba el estado, y confirmar, deshacer y
+    confirmar en 6 s lo dejaba igual: la primera copiaba dentro del plazo de la
+    segunda. Y confirmada y movida antes del plazo, al deshacer no se copiaba nunca."""
+    out = _run('carrera')
+    assert out['trasPrimera'] == 0, "la primera espera ya no es la ultima accion"
+    assert out['trasSegunda'] == 1
+    assert out['trasDeshacer'] == 2, "al volver confirmada, se copia a su carpeta"
+    assert out['exports'] == 2, "la espera del movimiento deshecho no copia"
+    assert out['final'] == 'zeta/manual'
+
+
+def test_la_cabecera_muestra_confirmar_solo_si_es_una_suposicion():
+    src = APP_JS.read_text(encoding='utf-8')
+    assert ('id="btn-confirm-project" onclick="confirmMeetingProject()"' in src
+            and "${_isProjectGuess(meeting) ? '' : ' hidden'}" in src)
 
 
 def test_con_una_busqueda_escrita_se_redibujan_sus_resultados():
