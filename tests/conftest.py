@@ -253,6 +253,20 @@ def sin_outlook_de_verdad(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_ui_automation_de_verdad(monkeypatch):
+    """Ningun test pregunta por UI Automation a las ventanas de Teams de quien corre
+    la suite: buscar la ventana de la reunion (teams_detector) lo hace en cada
+    captura y mientras se graba. Sin cliente, se busca por el nombre. Los tests del
+    boton de salir ponen un doble."""
+    import teams_detector
+
+    def sin_uia():
+        raise OSError('UI Automation no disponible en los tests')
+
+    monkeypatch.setattr(teams_detector, '_uia_client', sin_uia)
+
+
+@pytest.fixture(autouse=True)
 def sin_claude_de_verdad(monkeypatch):
     """Ningun test pregunta al claude de la maquina si tiene sesion (`claude
     auth status`, al fallar unas minutas): la respuesta dependeria de quien

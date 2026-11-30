@@ -52,6 +52,8 @@ def ventanas(monkeypatch):
     gui = types.SimpleNamespace(
         IsWindowVisible=lambda h: next(v for hh, _p, v, _t in lista if hh == h),
         GetWindowText=lambda h: next(t for hh, _p, _v, t in lista if hh == h),
+        IsIconic=lambda h: False,
+        GetWindowRect=lambda h: (0, 0, 800, 600),
         EnumWindows=lambda cb, extra: [cb(h, extra) for h, *_ in lista])
     proc = types.SimpleNamespace(
         GetWindowThreadProcessId=lambda h: (0, next(p for hh, p, _v, _t in lista if hh == h)))
@@ -410,7 +412,8 @@ def test_sin_ventana_o_con_un_fallo_tambien_avisa(tray, avisos, tr_dirs, monkeyp
     monkeypatch.setattr(sc, 'capture', roto)
     assert tray._take_screenshot(wav, None) is None
     assert [a for _t, a in avisos] == [
-        'No encuentro la ventana de la reunion de Teams: no se ha guardado nada.',
+        'No encuentro la ventana de la reunion de Teams: no se ha guardado nada. '
+        'Si la reunion tiene un dialogo abierto, cierralo y vuelve a capturar.',
         'No se pudo guardar la captura (el detalle esta en noted.log).']
 
 
