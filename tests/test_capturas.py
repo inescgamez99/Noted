@@ -8,6 +8,9 @@ LO QUE PROTEGEN
    bloqueada por Teams, fallo).
 3. Teams bloqueando las capturas se respeta: una imagen negra no se guarda.
 4. Descartar la reunion se lleva sus capturas, y la retencion las borra.
+5. Nunca se guarda otra ventana: si PrintWindow no da la reunion, la pantalla
+   solo se copia si lo que se ve es la reunion. El 17/11/2026 se guardo el chat
+   de Teams, que estaba delante de la reunion y del mismo tamano.
 """
 import json
 import sys
@@ -210,27 +213,68 @@ def test_la_pantalla_se_lee_con_imagegrab(monkeypatch):
     assert sc._screen_grab((1, 2, 3, 4)).size == (40, 30)
     assert pedido == [((1, 2, 3, 4), True)]
 
+REUNION, CHAT = 1, 2
+TITULO = 'Comite Semanal | Microsoft Teams'
+
+
 @pytest.fixture
 def ventana(monkeypatch):
-    estado = {'minimizada': False}
+    """La ventana 1 es la reunion, en (100, 50, 140, 80). 'delante' dice que ventana
+    se ve en cada punto de la pantalla; WindowFromPoint devuelve una hija (x10),
+    como el WebView de Teams, y GetAncestor sube a su ventana principal."""
+    estado = {'minimizada': False, 'delante': lambda x, y: REUNION}
+
+    def ancestro(h, flag):
+        assert flag == sc._GA_ROOT
+        if not h:
+            raise OSError('Invalid window handle.')
+        return h // 10
+
     gui = types.SimpleNamespace(IsIconic=lambda h: estado['minimizada'],
-                                GetWindowRect=lambda h: (100, 50, 140, 80))
+                                GetWindowRect=lambda h: (100, 50, 140, 80),
+                                GetWindowText=lambda h: TITULO,
+                                WindowFromPoint=lambda p: estado['delante'](*p) * 10,
+                                GetAncestor=ancestro)
     monkeypatch.setitem(sys.modules, 'win32gui', gui)
     return estado
 
 
 def test_se_captura_la_ventana_aunque_este_tapada(ventana, monkeypatch):
+    ventana['delante'] = lambda x, y: CHAT
     monkeypatch.setattr(sc, '_print_window', lambda h, w, hh: imagen())
     monkeypatch.setattr(sc, '_screen_grab', lambda box: pytest.fail('no hacia falta la pantalla'))
-    assert sc.capture(1).size == (40, 30)
+    shot = sc.capture(REUNION)
+    assert shot.image.size == (40, 30) and (shot.method, shot.title) == ('window', TITULO)
 
 
 def test_si_sale_negra_se_prueba_con_la_pantalla(ventana, monkeypatch):
     cajas = []
     monkeypatch.setattr(sc, '_print_window', lambda h, w, hh: imagen((0, 0, 0)))
     monkeypatch.setattr(sc, '_screen_grab', lambda box: cajas.append(box) or imagen())
-    assert not sc.is_black(sc.capture(1))
+    shot = sc.capture(REUNION)
+    assert not sc.is_black(shot.image) and shot.method == 'screen'
     assert cajas == [(100, 50, 140, 80)]
+
+
+@pytest.mark.parametrize('delante', [
+    lambda x, y: CHAT,                                  # el chat de Teams, del mismo tamano, delante
+    lambda x, y: CHAT if (x, y) == (132, 74) else REUNION,  # solo tapa una esquina
+    lambda x, y: 0,                                     # ninguna ventana en esos puntos
+], ids=['tapada', 'una-esquina', 'sin-ventana'])
+def test_si_sale_negra_y_otra_la_tapa_no_se_copia_la_otra(ventana, monkeypatch, delante):
+    ventana['delante'] = delante
+    monkeypatch.setattr(sc, '_print_window', lambda h, w, hh: None)
+    monkeypatch.setattr(sc, '_screen_grab', lambda box: pytest.fail('copiaria la ventana de delante'))
+    with pytest.raises(sc.CaptureError) as e:
+        sc.capture(REUNION)
+    assert e.value.reason == 'covered'
+
+
+def test_se_mira_el_centro_y_cerca_de_cada_esquina(ventana):
+    mirados = []
+    ventana['delante'] = lambda x, y: mirados.append((x, y)) or REUNION
+    assert sc._shows_window(REUNION, (100, 50, 140, 80))
+    assert mirados == [(120, 65), (108, 56), (132, 56), (108, 74), (132, 74)]
 
 
 def test_si_printwindow_falla_tambien_se_prueba_con_la_pantalla(ventana, monkeypatch):
@@ -238,7 +282,7 @@ def test_si_printwindow_falla_tambien_se_prueba_con_la_pantalla(ventana, monkeyp
         raise OSError('sin DC')
     monkeypatch.setattr(sc, '_print_window', falla)
     monkeypatch.setattr(sc, '_screen_grab', lambda box: imagen())
-    assert sc.capture(1).size == (40, 30)
+    assert sc.capture(REUNION).method == 'screen'
 
 
 def test_si_teams_la_bloquea_no_se_guarda_nada(ventana, monkeypatch):
@@ -256,7 +300,7 @@ def test_minimizada_o_sin_tamano_no_se_captura(ventana, monkeypatch):
     assert e.value.reason == 'minimized'
     ventana['minimizada'] = False
     monkeypatch.setitem(sys.modules, 'win32gui', types.SimpleNamespace(
-        IsIconic=lambda h: False, GetWindowRect=lambda h: (0, 0, 0, 0)))
+        IsIconic=lambda h: False, GetWindowRect=lambda h: (0, 0, 0, 0), GetWindowText=lambda h: TITULO))
     with pytest.raises(sc.CaptureError) as e:
         sc.capture(1)
     assert e.value.reason == 'failed'
@@ -266,11 +310,12 @@ def test_minimizada_o_sin_tamano_no_se_captura(ventana, monkeypatch):
 
 def test_se_guarda_con_su_minuto_y_queda_apuntada(tr_dirs):
     wav = ta.RECORDINGS_DIR / f'{REC}.wav'
-    a = sc.save(imagen(), wav, 754.4, 'Comite Semanal')
-    b = sc.save(imagen(), wav, 754.9, 'Comite Semanal')
+    a = sc.save(imagen(), wav, 754.4, TITULO, 'screen')
+    b = sc.save(imagen(), wav, 754.9, TITULO)
     assert (a.name, b.name) == (f'{REC}_screenshot_12-34.png', f'{REC}_screenshot_12-34_2.png')
     [e1, e2] = sc.read_log(wav)
-    assert e1['file'] == a.name and e1['offset_s'] == 754.4 and e1['window_title'] == 'Comite Semanal'
+    assert e1['file'] == a.name and e1['offset_s'] == 754.4 and e1['window_title'] == TITULO
+    assert (e1['method'], e2['method']) == ('screen', None)
     assert len(e1['sha256']) == 64 and e1['bytes'] == a.stat().st_size and e2['file'] == b.name
 
 
@@ -317,6 +362,78 @@ def test_una_captura_que_ya_no_esta_se_salta(tr_dirs):
     png.unlink()
     assert sc.file_for_minutes([wav], ta.MINUTES_DIR / f'{STEM}.md') == []
     assert not (ta.MINUTES_DIR / f'{STEM}_screenshots.json').exists()
+
+
+# ── En el transcript, como las notas ────────────────────────────────────────
+
+def test_al_transcript_van_las_capturas_que_siguen_ahi_con_su_segundo(tr_dirs):
+    wav = ta.RECORDINGS_DIR / f'{REC}.wav'
+    a = sc.save(imagen(), wav, 30.6, 't')
+    b = sc.save(imagen(), wav, 95.2, 't')
+    sc.save(imagen(), wav, 120, 't').unlink()
+    assert sc.transcript_items(wav) == [(30, a.name), (95, b.name)]
+    assert sc.transcript_items(ta.RECORDINGS_DIR / 'otra.wav') == []
+
+
+def test_el_manifiesto_guarda_el_nombre_con_que_se_grabo(tr_dirs):
+    wav = ta.RECORDINGS_DIR / f'{REC}.wav'
+    png = sc.save(imagen(), wav, 5, 't')
+    [e] = sc.file_for_minutes([wav], ta.MINUTES_DIR / f'{STEM}.md')
+    assert (e['recorded_as'], e['file']) == (png.name, f'{STEM}_screenshot_00-05.png')
+
+
+def test_relink_pone_el_nombre_de_minutes_tambien_en_un_segundo_cierre(tr_dirs):
+    """Una reconexion cierra otra vez la reunion: el transcript se rehace con los
+    nombres de la grabacion, tambien los de capturas que ya movio el primer cierre."""
+    wav = ta.RECORDINGS_DIR / f'{REC}.wav'
+    md = ta.MINUTES_DIR / f'{STEM}.md'
+    a = sc.save(imagen(), wav, 5, 't')
+    sc.file_for_minutes([wav], md)
+    b = sc.save(imagen(), wav, 9, 't')
+    sc.file_for_minutes([wav], md)
+    texto = f'[00:05] [Captura]: {a.name}\n[00:09] [Captura]: {b.name}'
+    assert sc.relink(texto, md) == (f'[00:05] [Captura]: {STEM}_screenshot_00-05.png\n'
+                                    f'[00:09] [Captura]: {STEM}_screenshot_00-09.png')
+
+
+def test_relink_sin_manifiesto_o_roto_no_toca_el_texto(tr_dirs):
+    md = ta.MINUTES_DIR / f'{STEM}.md'
+    assert sc.relink('[00:05] hola', md) == '[00:05] hola'
+    (ta.MINUTES_DIR / f'{STEM}_screenshots.json').write_text('[roto', encoding='utf-8')
+    assert sc.relink('[00:05] hola', md) == '[00:05] hola'
+    (ta.MINUTES_DIR / f'{STEM}_screenshots.json').write_text('[]', encoding='utf-8')
+    assert sc.relink('[00:05] hola', md) == '[00:05] hola'
+
+
+def test_la_parte_lleva_sus_capturas_en_su_minuto_una_sola_vez(tray, tr_dirs, monkeypatch):
+    monkeypatch.setattr(ta, 'get_ui_language', lambda: 'es')
+    wav = ta.RECORDINGS_DIR / f'{REC}.wav'
+    txt = ta.RECORDINGS_DIR / f'{REC}_transcript.txt'
+    png = sc.save(imagen(), wav, 30.6, 't')
+    texto = '[00:10] [Otros]: hola\n[00:40] [Otros]: mirad esta slide'
+
+    una = tray._merge_screenshots(wav, txt, texto)
+
+    assert una.splitlines() == ['[00:10] [Otros]: hola', f'[00:30] [Captura]: {png.name}',
+                                '[00:40] [Otros]: mirad esta slide']
+    assert txt.read_text(encoding='utf-8') == una
+    assert tray._merge_screenshots(wav, txt, una) == una, "el pipeline puede pasar dos veces"
+    assert tray._merge_screenshots(ta.RECORDINGS_DIR / 'sin.wav', txt, texto) == texto
+
+
+def test_si_no_se_puede_escribir_el_transcript_sigue_sin_las_capturas(tray, tr_dirs, monkeypatch):
+    wav = ta.RECORDINGS_DIR / f'{REC}.wav'
+    sc.save(imagen(), wav, 5, 't')
+    txt = ta.RECORDINGS_DIR / f'{REC}_transcript.txt'
+    original = type(txt).write_text
+
+    def lleno(self, *a, **k):
+        if self == txt:
+            raise OSError('disco lleno')
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(type(txt), 'write_text', lleno)
+    assert tray._merge_screenshots(wav, txt, '[00:01] [Otros]: hola') == '[00:01] [Otros]: hola'
 
 
 def test_la_retencion_las_borra_con_su_grabacion_y_con_sus_minutas(tr_dirs, monkeypatch):
@@ -374,7 +491,7 @@ def test_capturar_guarda_y_avisa_con_el_minuto(tray, avisos, tr_dirs, monkeypatc
     wav = ta.RECORDINGS_DIR / f'{REC}.wav'
     pedida = []
     monkeypatch.setattr(td, 'find_meeting_window', lambda name: pedida.append(name) or 7)
-    monkeypatch.setattr(sc, 'capture', lambda hwnd: imagen())
+    monkeypatch.setattr(sc, 'capture', lambda hwnd: sc.Shot(imagen(), 'window', TITULO))
     monkeypatch.setattr(ta.time, 'time', lambda: 1000.0 + 754)
 
     png = tray._take_screenshot(wav, 1000.0)
@@ -382,10 +499,14 @@ def test_capturar_guarda_y_avisa_con_el_minuto(tray, avisos, tr_dirs, monkeypatc
     assert png.name == f'{REC}_screenshot_12-34.png' and png.exists()
     assert pedida == ['Comite Semanal']
     assert avisos == [('Noted', 'Captura guardada en el minuto 12:34.')]
+    [entrada] = sc.read_log(wav)
+    assert (entrada['window_title'], entrada['method']) == (TITULO, 'window'), \
+        "se apunta la ventana que se capturo de verdad, no el nombre de la reunion"
 
 
 @pytest.mark.parametrize('motivo, aviso', [
     ('minimized', 'La ventana de Teams esta minimizada: abrela y vuelve a capturar.'),
+    ('covered', 'Otra ventana tapa la de la reunion: pon la reunion delante y vuelve a capturar.'),
     ('blocked', 'Teams no deja capturar esta reunion: no se ha guardado nada.'),
 ])
 def test_si_no_se_puede_capturar_se_dice_por_que(tray, avisos, tr_dirs, monkeypatch, motivo, aviso):

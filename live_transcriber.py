@@ -95,10 +95,16 @@ LOOPBACK_WAIT_S = 50
 FINISH_BLOCK_S = 300
 
 # Idioma. En vivo se fija la primera vez que un trozo lo deja claro; en el modo de
-# fondo, como el post-reunion: una vez, en el micro, con voz suficiente.
+# fondo, como el post-reunion: una vez, con el tramo mas seguro de micro y Teams.
 LANG_LOCK_PROB = 0.8
 LANG_MIN_VOICE_S = 30
 LANG_FALLBACK_AFTER_S = 180
+# Despues, cada pista lo vuelve a mirar como mucho cada LANG_RECHECK_S de su audio
+# (transcriber.recheck_language): en el modo de fondo, casi en cada trozo.
+LANG_RECHECK_S = 120
+# Si la primera deteccion no llega a LANG_LOCK_PROB, no se fija: se vuelve a mirar
+# con el audio de mas adelante, a partir de este salto.
+LANG_RETRY_STEP_S = 150
 
 # Memoria. Lo que cuenta es la RESERVA contra el limite de Windows (commit), no
 # la RAM en uso: 'medium' reserva ~4,7 GB al cargarse y solo toca ~0,9 GB
@@ -280,6 +286,9 @@ def write_ctl(wav: Path, **fields) -> bool:
     return _write_json(ctl_path(wav), data)
 
 
+SUSPECT_VOICED_S = 30.0  # >= esto de voz y <= 1 linea por cada tanto -> aviso (150 s y 5 lineas avisa)
+
+
 def _append_record(wav: Path, record: dict) -> None:
     """Solo se añade, nunca se reescribe: un lector nunca ve el fichero a medias
     salvo la ultima linea, que read_records ignora si esta incompleta."""
@@ -311,17 +320,6 @@ def read_records(wav: Path) -> list[dict]:
 def record_model(r: dict) -> str:
     """Los registros anteriores al campo 'model' eran todos de 'small'."""
     return r.get('model') or LIVE_MODEL
-
-
-def committed(records: list[dict], track: str) -> tuple[int, list[dict]]:
-    """Frames de la pista cubiertos sin huecos desde el principio, y sus registros."""
-    pos, kept = 0, []
-    for r in sorted((r for r in records if r['track'] == track), key=lambda r: r['start_frame']):
-        if r['start_frame'] != pos:
-            break
-        kept.append(r)
-        pos = r['end_frame']
-    return pos, kept
 
 
 def accepted_records(records: list[dict], track: str, accept=None) -> list[dict]:
@@ -611,6 +609,8 @@ class _Track:
         self.peak = 0.0
         self.vad_n = 0                # tamaño del bufer en la ultima pasada del VAD
         self.total = 0
+        self.lang = None              # el idioma de esta pista, una vez mirado
+        self.lang_at = None           # frame del ultimo trozo en que se miro
 
     def jump_to(self, frame: int) -> None:
         import numpy as np
@@ -702,31 +702,56 @@ def _step(track: _Track, model, lang: str | None, args: dict, vad, vad_opts, wav
 
     chunk = track.buf[:cut]
     voiced = sum(min(s['end'], cut) - s['start'] for s in speech if s['start'] < cut) / SR
-    segments, detected, chunk_lang = [], None, lang
+    segments, detected, chunk_lang = [], None, track.lang or lang
     t_asr = time.perf_counter()
     if voiced > 0:
-        segs, info = model.transcribe(np.ascontiguousarray(chunk * gain), language=lang, **args)
+        import transcriber
+        audio = np.ascontiguousarray(chunk * gain)
+        # Cada pista vuelve a mirar su idioma: el de la reunion se fijo una vez, con
+        # los primeros minutos, y puede no ser el de esta pista ni el de ahora.
+        if chunk_lang and (track.lang_at is None
+                           or track.buf_start - track.lang_at >= LANG_RECHECK_S * SR):
+            track.lang_at = track.buf_start
+            new = transcriber.recheck_language(model, audio, chunk_lang, voiced)
+            if new != chunk_lang:
+                log.info(f"live: {track.name} pasa de '{chunk_lang}' a '{new}' en {track.buf_start / SR:.0f}s")
+            track.lang = chunk_lang = new
+        asked = chunk_lang
+        segs, info = model.transcribe(audio, language=asked, **args)
         offset = track.buf_start / SR
+        done = []
         for s in segs:
             if abort is not None and abort():
                 log.info(f"live: {track.name} trozo abandonado a mitad (el daemon lo pidio)")
                 return False, None
             text = s.text.strip()
             if text:
-                segments.append([round(offset + s.start, 2), text])
-        if lang is None:
-            import transcriber
-            chunk_lang = transcriber._remap(getattr(info, 'language', None))
+                done.append((s.start, s.end, text))
+        if asked is None:
+            chunk_lang, chunk_prob = transcriber.allowed_choice(
+                getattr(info, 'language', None) or 'es', float(getattr(info, 'language_probability', 0) or 0),
+                getattr(info, 'all_language_probs', None))
             # Solo se fija con confianza alta: fijarlo con los primeros segundos de
             # charla impondria un idioma dudoso a toda la reunion.
-            if getattr(info, 'language_probability', 0) >= LANG_LOCK_PROB:
+            if chunk_prob >= LANG_LOCK_PROB:
                 detected = chunk_lang
+        done = transcriber._redo_echoes(model, done, transcriber._Audio(audio, SR),
+                                        dict(args, language=chunk_lang))
+        segments = [[round(offset + s, 2), text] for s, _e, text in done]
     t_asr = time.perf_counter() - t_asr
     _append_record(wav, {
         'track': track.name, 'start_frame': track.buf_start,
         'end_frame': track.buf_start + cut, 'segments': segments,
-        'lang': chunk_lang if segments else lang, 'model': model_name,
+        'lang': chunk_lang if segments else (track.lang or lang), 'model': model_name,
+        'voiced': round(voiced, 1),
     })
+    if voiced >= SUSPECT_VOICED_S and len(segments) <= voiced / SUSPECT_VOICED_S:
+        # 18/11/2026: un trozo de la pista de Teams con 150 s de voz y 5 lineas (las
+        # pistas del glosario a Whisper, ya quitadas). Solo se mide: no cambia que
+        # se acepte ni que se rehaga.
+        log.warning(f"live: trozo sospechoso: mucha voz y casi sin texto | {track.name} "
+                    f"{track.buf_start / SR:.1f}-{(track.buf_start + cut) / SR:.1f}s "
+                    f"voz {voiced:.1f}s lineas {len(segments)}")
     # Una linea por trozo: es lo que permite saber, en una reunion real, si va al
     # dia o se esta quedando atras, y por que.
     behind = (track.total - (track.buf_start + cut)) / SR
@@ -748,34 +773,51 @@ def _voiced(audio, vad, vad_opts) -> float:
     return sum(s['end'] - s['start'] for s in vad(np.ascontiguousarray(audio * gain), vad_opts)) / SR
 
 
-def _detect_language(model, wav: Path, vad, vad_opts) -> str | None:
-    """Idioma para el modo de fondo, como lo decide el post-reunion: una vez, en el
-    micro (5 segmentos de deteccion), cuando hay voz suficiente. Si tras
-    LANG_FALLBACK_AFTER_S el micro apenas tiene voz (quien graba no habla), se usa
-    la pista con mas voz. None mientras no se pueda decidir."""
+def _detect_language(model, wav: Path, vad, vad_opts,
+                     start_s: float = 0.0) -> tuple[str | None, float]:
+    """(idioma, confianza) para el modo de fondo, como lo decide el post-reunion:
+    el del tramo mas seguro de los dos (micro y Teams) entre los que tienen voz
+    suficiente, mirando desde start_s. Un tramo vale con LANG_MIN_VOICE_S de voz, o,
+    pasados LANG_FALLBACK_AFTER_S de audio, con algo de voz (quien graba no habla).
+    (None, 0.0) mientras ninguno tenga voz bastante.
+
+    18/11/2026: se miraba solo el micro, con 37 s de voz, y Whisper dijo 'uk' con
+    0,66: el remapeo lo convirtio en 'en', se fijo sin mirar la confianza y el
+    castellano del micro salio traducido al ingles durante 7 minutos. La pista de
+    Teams, con 141 s de voz, daba 'es' con mas de 0,9."""
     import numpy as np
 
     import transcriber
-    window = 150 * SR
-    mic, mic_total = read_part(part_path(wav, 'mic'), 0, window)
-    mic_voice = _voiced(mic, vad, vad_opts)
-    audio = None
-    if mic_voice >= LANG_MIN_VOICE_S:
-        audio = mic
-    elif mic_total >= LANG_FALLBACK_AFTER_S * SR:
-        loop, _ = read_part(part_path(wav, 'loop'), 0, window)
-        loop_voice = _voiced(loop, vad, vad_opts)
-        best, voice = (loop, loop_voice) if loop_voice > mic_voice else (mic, mic_voice)
-        if voice >= 5:
-            audio = best
-    if audio is None:
-        return None
-    peak = float(np.max(np.abs(audio)))
-    gain = min(0.8 / peak, 50.0) if peak > 0 else 1.0
-    lang, prob, _ = model.detect_language(np.ascontiguousarray(audio * gain), vad_filter=True,
-                                          language_detection_segments=5)
-    log.info(f"live: idioma detectado '{lang}' ({prob:.2f})")
-    return transcriber._remap(lang)
+    window, start = 150 * SR, int(start_s * SR)
+    best_lang, best_prob = None, 0.0
+    for name in TRACKS:
+        audio, total = read_part(part_path(wav, name), start, window)
+        voice = _voiced(audio, vad, vad_opts)
+        if not (voice >= LANG_MIN_VOICE_S
+                or (voice >= 5 and total >= start + LANG_FALLBACK_AFTER_S * SR)):
+            continue
+        peak = float(np.max(np.abs(audio)))
+        gain = min(0.8 / peak, 50.0) if peak > 0 else 1.0
+        lang, prob, _ = model.detect_language(np.ascontiguousarray(audio * gain), vad_filter=True,
+                                              language_detection_segments=5)
+        log.info(f"live: idioma detectado '{lang}' ({prob:.2f}) en {name}")
+        lang, prob = transcriber.allowed_choice(lang, float(prob), _)
+        if prob > best_prob:
+            best_lang, best_prob = lang, float(prob)
+    return best_lang, best_prob
+
+
+def _settle_language(found: str | None, prob: float, start_s: float) -> tuple[str | None, float]:
+    """(idioma a fijar o None, desde donde mirar la proxima vez). Solo se fija con
+    confianza alta (LANG_LOCK_PROB), como en el post-reunion y en _step: fijarlo con
+    una deteccion dudosa impone un idioma equivocado a toda la reunion."""
+    if found is None:
+        return None, start_s
+    if prob >= LANG_LOCK_PROB:
+        return found, start_s
+    log.info(f"live: idioma '{found}' sin confianza ({prob:.2f}, hacen falta {LANG_LOCK_PROB}): "
+             f"no se fija; vuelvo a mirar con el audio de mas adelante")
+    return None, start_s + LANG_RETRY_STEP_S
 
 
 def _run(wav: Path, daemon_pid: int, daemon_ct: float, from_now: bool = False) -> None:
@@ -802,6 +844,7 @@ def _run(wav: Path, daemon_pid: int, daemon_ct: float, from_now: bool = False) -
     vad_opts = VadOptions(threshold=0.3, min_silence_duration_ms=500, speech_pad_ms=0)
 
     mode = model = model_name = None
+    detect_from = 0.0                  # desde donde mirar el idioma (ver _settle_language)
     waiting_logged = -WAITING_LOG_EVERY_S        # el primer aviso de memoria sale ya
     last_ctl, ctl = 0.0, read_ctl(wav)
 
@@ -912,7 +955,8 @@ def _run(wav: Path, daemon_pid: int, daemon_ct: float, from_now: bool = False) -
             log.info(f"live: modelo '{name}' cargado en {time.monotonic() - t0:.1f}s ({mode})")
             _write_status(wav, state='running', mode=mode, model=name)
         if mode == MODE_BACKGROUND and lang is None:
-            lang = _detect_language(model, wav, get_speech_timestamps, vad_opts)
+            found, prob = _detect_language(model, wav, get_speech_timestamps, vad_opts, detect_from)
+            lang, detect_from = _settle_language(found, prob, detect_from)
             if lang is None:
                 time.sleep(5)
                 continue
@@ -1292,7 +1336,8 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
     marker.write_text(str(attempts + 1))
     # El fijado durante la reunion; si no llego a fijarse, el de la mayoria.
     langs = Counter(r.get('lang') for name in kept for r in kept[name] if r.get('lang') and r['segments'])
-    lang = read_status(wav).get('lang') or (langs.most_common(1)[0][0] if langs else None)
+    locked = read_status(wav).get('lang')
+    lang = locked or (langs.most_common(1)[0][0] if langs else None)
     rest = sum(b - a for _n, _p, a, b in todo)
     by_track = {name: _segments(kept[name]) for name, _path in tracks}
     log.info(f"live: cerrando {wav.name}; aprovechado {covered / SR:.0f}s, "
@@ -1320,9 +1365,16 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
         if hotwords:
             args['hotwords'] = hotwords
         vad_opts = VadOptions(threshold=0.3, min_silence_duration_ms=500, speech_pad_ms=0)
+        def lang_before(name, frame):
+            """El idioma de la pista justo antes del hueco: cada pista lleva el suyo.
+            Solo si se fijo durante la reunion; si no, cada trozo lo adivino solo."""
+            prev = [r for r in kept[name] if r['end_frame'] <= frame and r['segments'] and r.get('lang')]
+            return prev[-1]['lang'] if locked and prev else None
+
         try:
             done = 0
             for name, path, a, b in todo:
+                cur = lang_before(name, a) or lang
                 with sf.SoundFile(str(path)) as f:
                     pos = a
                     while pos < b:
@@ -1332,16 +1384,23 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
                         block = f.read(end - pos, dtype='float32', always_2d=False)
                         if not len(block):
                             break
-                        segs, info = model.transcribe(np.ascontiguousarray(block), language=lang, **args)
-                        if lang is None:
-                            lang = transcriber._remap(getattr(info, 'language', None))
-                        offset, new = pos / SR, []
+                        block = np.ascontiguousarray(block)
+                        cur = transcriber.recheck_language(model, block, cur)
+                        segs, info = model.transcribe(block, language=cur, **args)
+                        if cur is None:
+                            cur = transcriber._remap_info(info)
+                        lang = lang or cur
+                        got = []
                         for s in transcriber._paced(segs, should_pause, should_cancel):
                             text = s.text.strip()
                             if text:
-                                new.append([round(offset + s.start, 2), text])
+                                got.append((s.start, s.end, text))
+                        got = transcriber._redo_echoes(model, got, transcriber._Audio(block, SR),
+                                                       dict(args, language=cur))
+                        offset = pos / SR
+                        new = [[round(offset + s, 2), text] for s, _e, text in got]
                         _append_record(wav, {'track': name, 'start_frame': pos, 'end_frame': end,
-                                             'segments': new, 'lang': lang, 'model': model_name})
+                                             'segments': new, 'lang': cur, 'model': model_name})
                         by_track[name] += [(t, txt) for t, txt in new]
                         done += end - pos
                         pos = end

@@ -355,12 +355,12 @@ def test_el_contexto_que_escribio_el_usuario_llega_al_modelo(tray, cierre_aislad
     """Es lo que se escribe en 'Anadir contexto a grabacion' desde la bandeja:
     si se perdiera, el usuario habria escrito para nada."""
     a = wav_factory(ta.RECORDINGS_DIR / f'{STEM_A}.wav', seconds=0.1)
-    a.with_suffix('.context').write_text('hablamos del presupuesto de Aramco',
+    a.with_suffix('.context').write_text('hablamos del presupuesto de Contoso',
                                           encoding='utf-8')
 
     tray._finalize_session(_sesion(tray, [a], ['texto']))
 
-    assert cierre_aislado['contexto'] == 'hablamos del presupuesto de Aramco'
+    assert cierre_aislado['contexto'] == 'hablamos del presupuesto de Contoso'
 
 
 def test_el_fichero_de_contexto_se_consume(tray, cierre_aislado, tr_dirs, wav_factory):
@@ -402,6 +402,21 @@ def test_las_capturas_de_la_reunion_quedan_junto_a_sus_minutas(tray, cierre_aisl
     assert (md.parent / f'{md.stem}_screenshots.json').exists()
 
 
+def test_el_transcript_de_minutes_nombra_cada_captura_como_se_llama_alli(tray, cierre_aislado,
+                                                                         tr_dirs, wav_factory):
+    """La parte la nombra como en recordings/; junto a las minutas se llama distinto."""
+    import screen_capture
+    from PIL import Image
+    a = wav_factory(ta.RECORDINGS_DIR / f'{STEM_A}.wav', seconds=0.1)
+    png = screen_capture.save(Image.new('RGB', (8, 8), (90, 90, 90)), a, 65, 'Comite Semanal')
+
+    tray._finalize_session(_sesion(tray, [a], [f'[01:05] [Captura]: {png.name}']))
+
+    md = cierre_aislado['guardadas']
+    texto = md.with_name(f'{md.stem}_transcript.txt').read_text(encoding='utf-8')
+    assert texto == f'[01:05] [Captura]: {md.stem}_screenshot_01-05.png'
+
+
 def test_si_mover_las_capturas_falla_la_reunion_se_cierra_igual(tray, cierre_aislado, tr_dirs,
                                                                 wav_factory, monkeypatch):
     import screen_capture
@@ -413,6 +428,19 @@ def test_si_mover_las_capturas_falla_la_reunion_se_cierra_igual(tray, cierre_ais
     monkeypatch.setattr(screen_capture, 'file_for_minutes', rota)
     tray._finalize_session(_sesion(tray, [a], ['texto']))
     assert cierre_aislado['guardadas'] is not None and cierre_aislado['guardadas'].exists()
+
+
+def test_las_notas_que_ya_van_en_el_transcript_no_se_repiten_como_contexto(
+        tray, cierre_aislado, tr_dirs, wav_factory):
+    """_merge_notes ya las metio en el transcript de la parte."""
+    a = wav_factory(ta.RECORDINGS_DIR / f'{STEM_A}.wav', seconds=0.1)
+    a.with_suffix('.context').write_text('[02:05] ojo con enero\n', encoding='utf-8')
+
+    tray._finalize_session(_sesion(tray, [a], ['[02:05] [Nota]: ojo con enero']))
+
+    assert cierre_aislado['contexto'] is None
+    assert 'ojo con enero' in cierre_aislado['minutas_de']
+    assert not a.with_suffix('.context').exists()
 
 
 def test_un_contexto_vacio_no_se_pasa_como_contexto(tray, cierre_aislado, tr_dirs,
@@ -603,3 +631,72 @@ def test_si_las_minutas_no_se_guardan_no_se_borra_una_que_ya_estaba(
 
     assert intentos == [previa], "el test no apunta a la minuta que intenta guardar"
     assert previa.read_text(encoding='utf-8') == 'minutas de antes'
+
+
+# ── Audio importado: sin Outlook ─────────────────────────────────────────────
+# 18/11/2026: una llamada con una persona recibio los invitados de la cita de esa hora.
+# Un audio importado no lo grabo Noted, y todavia menos tiene que ver con tu calendario.
+
+@pytest.fixture
+def outlook_espia(monkeypatch):
+    import outlook_sender
+    llamadas = {'participantes': [], 'asunto': []}
+
+    def participantes(when, meeting_name=None, **_k):
+        llamadas['participantes'].append(meeting_name)
+        return [{'name': 'Invitada Uno', 'email': 'uno@x.com', 'meeting_subject': 'Otra reunion'}]
+
+    monkeypatch.setattr(outlook_sender, 'find_meeting_participants', participantes)
+    monkeypatch.setattr(outlook_sender, 'find_meeting_subject',
+                        lambda when: llamadas['asunto'].append(when) or 'Asunto de Outlook')
+    return llamadas
+
+
+def _cierra(tray, wav):
+    tray._finalize_session(_sesion(tray, [wav], ['texto unico']))
+
+
+def test_una_reunion_grabada_si_busca_sus_participantes_en_outlook(
+        tray, cierre_aislado, outlook_espia, tr_dirs, wav_factory):
+    a = wav_factory(ta.RECORDINGS_DIR / f'{STEM_A}.wav', seconds=0.1)
+
+    _cierra(tray, a)
+
+    assert len(outlook_espia['participantes']) == 1
+
+
+def test_un_audio_importado_no_busca_participantes_en_outlook(
+        tray, cierre_aislado, outlook_espia, tr_dirs, wav_factory):
+    a = wav_factory(ta.RECORDINGS_DIR / f'{STEM_A}.wav', seconds=0.1)
+    a.with_suffix('.imported').write_text('inbox', encoding='utf-8')
+
+    _cierra(tray, a)
+
+    assert outlook_espia['participantes'] == []
+    assert outlook_espia['asunto'] == []
+    assert cierre_aislado['minutas_de'] == 'texto unico', "las minutas se generan igual"
+
+
+def test_la_marca_en_processed_tambien_cuenta(tray, tr_dirs, wav_factory):
+    """Un reintento de minutas corre cuando el WAV ya esta en processed/."""
+    a = ta.RECORDINGS_DIR / f'{STEM_A}.wav'
+    processed = ta.RECORDINGS_DIR / 'processed'
+    processed.mkdir(parents=True, exist_ok=True)
+    assert tray._is_imported(a) is False
+    (processed / f'{STEM_A}.imported').write_text('inbox', encoding='utf-8')
+    assert tray._is_imported(a) is True
+
+
+def test_la_marca_viaja_a_processed_con_el_wav(tray, tr_dirs, wav_factory):
+    """No se borra al terminar: un reintento de minutas la sigue necesitando."""
+    a = wav_factory(ta.RECORDINGS_DIR / f'{STEM_A}.wav', seconds=0.1)
+    a.with_suffix('.imported').write_text('inbox', encoding='utf-8')
+    transcript = ta.RECORDINGS_DIR / f'{STEM_A}_transcript.txt'
+    transcript.write_text('t', encoding='utf-8')
+
+    tray._move_to_processed(a, transcript)
+
+    assert not a.with_suffix('.imported').exists()
+    assert (ta.RECORDINGS_DIR / 'processed' / f'{STEM_A}.imported').exists()
+    assert tray._is_imported(a) is True
+

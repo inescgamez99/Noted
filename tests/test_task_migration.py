@@ -27,7 +27,7 @@ def reunion_con_acciones(tr_dirs):
     (config.MINUTES_DIR / '20260917_1616_Comite_actions.json').write_text(
         json.dumps({
             'minutes': str(md),
-            'project_id': 'aramco',
+            'project_id': 'contoso',
             'actions': [
                 {'index': 0, 'title': 'Enviar la propuesta', 'in_panel': True,
                  'assignee': 'Felipe', 'deadline': '30/09',
@@ -92,7 +92,7 @@ def test_se_conservan_responsable_y_fecha(reunion_con_acciones):
 
 def test_se_conserva_el_proyecto_de_la_reunion(reunion_con_acciones):
     ts.migrate_panel_actions()
-    assert all(t['project_id'] == 'aramco' for t in ts.get_tasks())
+    assert all(t['project_id'] == 'contoso' for t in ts.get_tasks())
 
 
 def test_la_tarea_recuerda_de_que_reunion_salio(reunion_con_acciones):
@@ -110,7 +110,7 @@ def test_no_se_duplica_una_accion_que_ya_estaba_en_el_tablero(reunion_con_accion
     distintas pueden llamarse igual."""
     import config
     md = config.MINUTES_DIR / '20260917_1616_Comite.md'
-    ts.create_task(project_id='aramco', title='Enviar la propuesta',
+    ts.create_task(project_id='contoso', title='Enviar la propuesta',
                    source='meeting', meeting_path=str(md), meeting_action_index=0)
 
     n = ts.migrate_panel_actions()
@@ -161,57 +161,3 @@ def test_DEFECTO_la_migracion_usa_el_bucket_fantasma(reunion_con_acciones):
     ids_reales = {b['id'] for b in bs.get_buckets()}
     assert all(t['bucket_id'] == 'pendiente' for t in ts.get_tasks())
     assert 'pendiente' not in ids_reales
-
-
-# ── Sincronizacion automatica de las acciones de una reunion ─────────────
-
-ACCIONES = [
-    {'index': 0, 'title': 'Primera', 'executed': False},
-    {'index': 1, 'title': 'Segunda', 'executed': True},
-]
-
-
-def test_sincronizar_crea_una_tarea_por_accion(tr_dirs):
-    n = ts.auto_sync_meeting_tasks('/ruta/reunion.md', ACCIONES, 'todo')
-
-    assert n == 2
-    assert {t['title'] for t in ts.get_tasks()} == {'Primera', 'Segunda'}
-
-
-def test_sincronizar_respeta_el_bucket_que_se_le_pasa(tr_dirs):
-    """Por aqui si se puede pasar un bucket real, al contrario que en la
-    migracion."""
-    ts.auto_sync_meeting_tasks('/ruta/reunion.md', ACCIONES, 'in-progress')
-    assert all(t['bucket_id'] == 'in-progress' for t in ts.get_tasks())
-
-
-def test_sincronizar_marca_hechas_las_acciones_ejecutadas(tr_dirs):
-    ts.auto_sync_meeting_tasks('/ruta/reunion.md', ACCIONES, 'todo')
-    por_titulo = {t['title']: t['status'] for t in ts.get_tasks()}
-    assert por_titulo['Segunda'] == 'done'
-
-
-def test_sincronizar_dos_veces_no_duplica(tr_dirs):
-    ts.auto_sync_meeting_tasks('/ruta/reunion.md', ACCIONES, 'todo')
-    segunda = ts.auto_sync_meeting_tasks('/ruta/reunion.md', ACCIONES, 'todo')
-
-    assert segunda == 0
-    assert len(ts.get_tasks()) == 2
-
-
-def test_sincronizar_sin_acciones_no_escribe_el_fichero(tr_dirs):
-    """_save solo se llama si count > 0: abrir una reunion sin acciones no
-    debe tocar el tablero."""
-    assert ts.auto_sync_meeting_tasks('/ruta/reunion.md', [], 'todo') == 0
-    assert not ts.TASKS_FILE.exists()
-
-
-def test_una_accion_nueva_en_una_reunion_ya_sincronizada_si_se_anade(tr_dirs):
-    """Pasa al regenerar las minutas: aparece una accion que antes no estaba."""
-    ts.auto_sync_meeting_tasks('/ruta/reunion.md', ACCIONES, 'todo')
-
-    ampliadas = [*ACCIONES, {'index': 2, 'title': 'Tercera', 'executed': False}]
-    n = ts.auto_sync_meeting_tasks('/ruta/reunion.md', ampliadas, 'todo')
-
-    assert n == 1
-    assert len(ts.get_tasks()) == 3

@@ -56,7 +56,7 @@ def test_dos_titulos_largos_con_el_mismo_prefijo_colisionan():
     """Documenta una consecuencia del truncado a 60: si dos reuniones solo se
     diferencian DESPUES del caracter 60, producen el mismo slug. Hoy las salva
     el timestamp del nombre de fichero, no el slug."""
-    prefijo = 'Comite de Seguimiento Semanal del Proyecto Aramco Agentic AI'
+    prefijo = 'Comite de Seguimiento Semanal del Proyecto Contoso Agentic AI'
     assert len(prefijo) >= 60, "el prefijo debe llegar al corte"
 
     a = storage._slugify(f'{prefijo} Fase Uno')
@@ -108,7 +108,7 @@ def test_get_transcript_path_aplicado_dos_veces_duplica_el_sufijo(tr_dirs):
 
 def test_get_minutes_path_produce_el_stem_del_contrato(tr_dirs):
     """YYYYMMDD_HHMM_Titulo_Con_Underscores: de este formato depende el
-    consumidor externo scan_meetings.py del proyecto Aramco."""
+    consumidor externo scan_meetings.py del proyecto Contoso."""
     wav = storage.RECORDINGS_DIR / '2026-09-17_16-16_manual.wav'
     md = storage.get_minutes_path(wav, 'Revision Deck Sales')
     assert md.name == '20260917_1616_Revision_Deck_Sales.md'
@@ -149,47 +149,6 @@ def test_ensure_directories_es_idempotente(tr_dirs):
 
 
 # ── Listados ──────────────────────────────────────────────────────────────
-
-def test_list_recordings_ordena_por_fecha_descendente(tr_dirs, wav_factory):
-    viejo = wav_factory(storage.RECORDINGS_DIR / 'viejo.wav', seconds=0.1)
-    nuevo = wav_factory(storage.RECORDINGS_DIR / 'nuevo.wav', seconds=0.1)
-    os.utime(viejo, (time.time() - 10_000,) * 2)
-
-    assert [p.name for p in storage.list_recordings()] == [nuevo.name, viejo.name]
-
-
-def test_list_recordings_incluye_los_ya_procesados(tr_dirs, wav_factory):
-    wav_factory(storage.RECORDINGS_DIR / 'pendiente.wav', seconds=0.1)
-    wav_factory(storage.RECORDINGS_DIR / 'processed' / 'hecho.wav', seconds=0.1)
-    assert {p.name for p in storage.list_recordings()} == {'pendiente.wav', 'hecho.wav'}
-
-
-def test_list_recordings_no_deduplica_por_nombre(tr_dirs, wav_factory):
-    """Un mismo nombre en recordings/ y en processed/ aparece DOS veces. Se
-    fija el comportamiento actual."""
-    wav_factory(storage.RECORDINGS_DIR / 'igual.wav', seconds=0.1)
-    wav_factory(storage.RECORDINGS_DIR / 'processed' / 'igual.wav', seconds=0.1)
-    assert [p.name for p in storage.list_recordings()].count('igual.wav') == 2
-
-
-def test_list_recordings_respeta_el_limite(tr_dirs, wav_factory):
-    for i in range(5):
-        wav_factory(storage.RECORDINGS_DIR / f'r{i}.wav', seconds=0.1)
-    assert len(storage.list_recordings(limit=3)) == 3
-
-
-def test_get_latest_minutes_devuelve_la_mas_reciente(tr_dirs):
-    vieja = storage.MINUTES_DIR / 'a.md'
-    nueva = storage.MINUTES_DIR / 'b.md'
-    vieja.write_text('x', encoding='utf-8')
-    nueva.write_text('y', encoding='utf-8')
-    os.utime(vieja, (time.time() - 10_000,) * 2)
-
-    assert storage.get_latest_minutes() == nueva
-
-
-def test_get_latest_minutes_sin_minutas_devuelve_none(tr_dirs):
-    assert storage.get_latest_minutes() is None
 
 
 # ── cleanup_old_recordings: destructiva, hoy sin red ─────────────────────

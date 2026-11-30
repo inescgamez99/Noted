@@ -207,30 +207,30 @@ def sin_deteccion(monkeypatch):
 
 
 def test_crear_un_proyecto_genera_un_id_desde_el_nombre(api, tr_dirs, sin_deteccion):
-    api.save_project({'name': 'Aramco Agentic AI'})
-    assert [p['id'] for p in api.get_projects()] == ['aramco-agentic-ai']
+    api.save_project({'name': 'Contoso Agentic AI'})
+    assert [p['id'] for p in api.get_projects()] == ['contoso-agentic-ai']
 
 
 def test_dos_proyectos_con_el_mismo_nombre_no_colisionan(api, tr_dirs, sin_deteccion):
-    api.save_project({'name': 'Aramco'})
-    api.save_project({'name': 'Aramco'})
+    api.save_project({'name': 'Contoso'})
+    api.save_project({'name': 'Contoso'})
 
     ids = [p['id'] for p in api.get_projects()]
-    assert ids == ['aramco', 'aramco-2']
+    assert ids == ['contoso', 'contoso-2']
 
 
 def test_guardar_con_un_id_existente_actualiza_en_vez_de_duplicar(api, tr_dirs,
                                                                   sin_deteccion):
-    api.save_project({'name': 'Aramco'})
-    api.save_project({'id': 'aramco', 'name': 'Aramco Fase 2'})
+    api.save_project({'name': 'Contoso'})
+    api.save_project({'id': 'contoso', 'name': 'Contoso Fase 2'})
 
     proyectos = api.get_projects()
     assert len(proyectos) == 1
-    assert proyectos[0]['name'] == 'Aramco Fase 2'
+    assert proyectos[0]['name'] == 'Contoso Fase 2'
 
 
 def test_borrar_un_proyecto_inexistente_no_toca_el_fichero(api, tr_dirs, sin_deteccion):
-    api.save_project({'name': 'Aramco'})
+    api.save_project({'name': 'Contoso'})
     antes = (tr_dirs / 'projects.json').read_bytes()
 
     api.delete_project('no-existe')
@@ -307,3 +307,25 @@ def test_las_acciones_pendientes_se_cuentan(api, dos_reuniones):
 
 def test_sin_minutas_el_listado_esta_vacio(api, tr_dirs):
     assert api.get_meetings() == []
+
+
+# ── Abrir una captura desde el transcript ────────────────────────────────────
+
+def test_open_screenshot_abre_solo_capturas_junto_a_sus_minutas(api, tmp_path, monkeypatch):
+    """El nombre sale del texto del transcript: no puede servir para abrir otra cosa."""
+    abiertas = []
+    monkeypatch.setattr(aw.semantic, 'open_file', lambda p: abiertas.append(p) or True)
+    carpeta = tmp_path / 'minutes'
+    carpeta.mkdir()
+    md = carpeta / '20261117_1236_Daily.md'
+    png = carpeta / '20261117_1236_Daily_screenshot_00-30.png'
+    png.write_bytes(b'x')
+    (tmp_path / 'fuera_screenshot_00-30.png').write_bytes(b'x')
+    (carpeta / '20261117_1236_Daily_screenshot_00-31.exe').write_bytes(b'x')
+
+    assert api.open_screenshot(str(md), png.name) is True
+    for nombre in ['..\\fuera_screenshot_00-30.png', '../fuera_screenshot_00-30.png',
+                   f'C:\\{png.name}', '20261117_1236_Daily.md', '20261117_1236_Daily_screenshot_00-31.exe',
+                   '20261117_1236_Daily_screenshot_09-09.png', '', None]:
+        assert api.open_screenshot(str(md), nombre) is False, nombre
+    assert abiertas == [str(png)]

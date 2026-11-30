@@ -70,6 +70,8 @@ const T = {
     empty_sub: 'Elige una reunión de la lista para ver sus minutas y acciones',
     loading: 'Cargando...', loading_meetings: 'Cargando reuniones...',
     loading_actions: 'Cargando acciones...', no_meetings: 'No hay reuniones todavía',
+    tab_shots: 'Capturas', shots_copy: 'Copiar imagen', shots_open: 'Abrir', shots_goto: 'Ir al transcript',
+    shots_copied: 'Captura copiada: ya puedes pegarla', shots_copy_failed: 'No se pudo copiar la captura',
     tab_notes: 'Notas', tab_transcript: 'Transcript', tab_actions: 'Gestionar acciones', section_actions: 'Acciones',
     copy_note: 'Copiar notas', copy_actions: 'Copiar acciones',
     copy_transcript: 'Copiar transcript', copy_transcript_done: 'Copiado', copy_failed: 'Error al copiar',
@@ -143,6 +145,7 @@ const T = {
       ? `¿Eliminar la columna "${name}"? Sus ${count} tarea(s) pasarán a "${target}".`
       : `¿Eliminar la columna "${name}"?`,
     toast_meeting_deleted: 'Reunión eliminada',
+    toast_trash_op_failed: 'No se pudo completar la operación. Los ficheros se conservan; cierra lo que los use e inténtalo de nuevo.',
     no_match_actions: 'No hay acciones en el panel. Mueve acciones desde "Gestionar acciones".',
     toast_claude: 'Abriendo Claude...', toast_terminal: 'Abriendo terminal...',
     toast_outlook: 'Abriendo Outlook...', toast_done: 'Acción marcada como hecha',
@@ -378,6 +381,23 @@ const T = {
     import_transcript_processing: 'Generando notas del transcript...',
     import_transcript_done: 'Notas generadas del transcript importado',
     import_transcript_error: 'Error al importar el transcript',
+    import_menu_tooltip: 'Importar',
+    import_menu_transcript: 'Importar transcript (.txt)',
+    import_menu_audio: 'Importar audio o vídeo…',
+    import_audio_name: 'Título',
+    import_audio_when: 'Fecha y hora de la reunión',
+    import_audio_hint: 'Un audio de fuera es una sola pista: el transcript no distinguirá quién habla. Los participantes se buscan en Outlook por la fecha que pongas.',
+    import_audio_cancel: 'Cancelar',
+    import_audio_ok: 'Importar',
+    import_audio_modal_title: (i, n, name) => n > 1 ? `Importar audio (${i} de ${n}): ${name}` : `Importar audio: ${name}`,
+    import_audio_queued: n => n > 1 ? `${n} audios añadidos: Noted los está procesando y aparecerán en la lista` : 'Audio añadido: Noted lo está procesando y aparecerá en la lista',
+    import_audio_err_not_found: 'No se encuentra el archivo',
+    import_audio_err_bad_ext: 'Ese formato no es de audio ni de vídeo',
+    import_audio_err_empty: 'El archivo está vacío',
+    import_audio_err_no_ffmpeg: 'Para importar este formato falta ffmpeg: actualiza Noted (o importa un WAV)',
+    import_audio_err_no_space: 'No hay espacio en disco para importarlo',
+    import_audio_err_copy_failed: 'No se pudo copiar el archivo',
+    import_audio_error: 'Error al importar el audio',
     export_transcript_btn: 'Exportar transcript',
     export_transcript_no_file: 'No hay transcript guardado para esta reunión',
     export_transcript_done: 'Transcript exportado',
@@ -426,6 +446,7 @@ const T = {
     glossary_suggestions: 'Sugerencias',
     glossary_suggestions_hint: 'Detectadas por Claude en tus últimas reuniones. No se aplican hasta que las apruebes.',
     glossary_approve: 'Aprobar',
+    glossary_known: 'ya en el glosario', glossary_approve_alias: 'Añadir error',
     glossary_dismiss: 'Descartar',
     glossary_corrects: 'Corrige',
     glossary_empty: 'Aún no hay entradas en este ámbito.',
@@ -454,7 +475,7 @@ const T = {
     tour_s4_title: 'Buscar en todas tus minutas', tour_s4_desc: 'Busca en el contenido de todas tus minutas a la vez. Atajo rápido: Ctrl+F desde cualquier vista.',
     tour_s5_title: 'Días o Proyectos', tour_s5_desc: 'Agrupa tus reuniones por fecha o por proyecto según lo que necesites en cada momento.',
     tour_s6_title: 'Tus reuniones', tour_s6_desc: 'Cada reunión grabada aparece aquí. Haz clic para abrirla. Clic derecho para fijarla arriba o eliminarla.',
-    tour_s7_title: 'Importar transcript', tour_s7_desc: '¿Tienes un transcript de un cliente o un compañero? Impórtalo directamente y Noted generará las minutas igual que si lo hubiera grabado él.',
+    tour_s7_title: 'Importar transcript o audio', tour_s7_desc: '¿Tienes un transcript o una grabación (WAV, MP3, M4A, MP4…) de un cliente o un compañero? Impórtala directamente y Noted generará las minutas igual que si la hubiera grabado él.',
     tour_s8_title: 'Título editable', tour_s8_desc: 'El título se genera automáticamente a partir del contenido. Haz clic sobre él para editarlo cuando quieras.',
     tour_s9_title: 'Proyecto detectado', tour_s9_desc: 'Noted intenta detectar automáticamente a qué proyecto pertenece cada reunión. Si se ha equivocado, cámbialo aquí.',
     tour_s10_title: 'Minutas generadas por Claude', tour_s10_desc: 'El cuerpo incluye un resumen de lo hablado, las decisiones tomadas y las tareas detectadas y asignadas automáticamente.',
@@ -496,6 +517,8 @@ const T = {
     empty_sub: 'Choose a meeting from the list to view its notes and actions',
     loading: 'Loading...', loading_meetings: 'Loading meetings...',
     loading_actions: 'Loading actions...', no_meetings: 'No meetings yet',
+    tab_shots: 'Screenshots', shots_copy: 'Copy image', shots_open: 'Open', shots_goto: 'Go to transcript',
+    shots_copied: 'Screenshot copied: ready to paste', shots_copy_failed: 'Could not copy the screenshot',
     tab_notes: 'Notes', tab_transcript: 'Transcript', tab_actions: 'Manage actions', section_actions: 'Actions',
     copy_note: 'Copy notes', copy_actions: 'Copy actions',
     copy_transcript: 'Copy transcript', copy_transcript_done: 'Copied', copy_failed: 'Copy failed',
@@ -569,6 +592,7 @@ const T = {
       ? `Delete column "${name}"? Its ${count} task(s) will move to "${target}".`
       : `Delete column "${name}"?`,
     toast_meeting_deleted: 'Meeting deleted',
+    toast_trash_op_failed: 'The operation could not be completed. Your files were kept; close whatever is using them and try again.',
     no_match_actions: 'No actions in the panel. Move actions from "Manage actions".',
     toast_claude: 'Opening Claude...', toast_terminal: 'Opening terminal...',
     toast_outlook: 'Opening Outlook...', toast_done: 'Action marked as done',
@@ -804,6 +828,23 @@ const T = {
     import_transcript_processing: 'Generating notes from transcript...',
     import_transcript_done: 'Notes generated from imported transcript',
     import_transcript_error: 'Error importing transcript',
+    import_menu_tooltip: 'Import',
+    import_menu_transcript: 'Import transcript (.txt)',
+    import_menu_audio: 'Import audio or video…',
+    import_audio_name: 'Title',
+    import_audio_when: 'Meeting date and time',
+    import_audio_hint: 'An outside recording is a single track: the transcript will not say who is speaking. Participants are looked up in Outlook using the date you set.',
+    import_audio_cancel: 'Cancel',
+    import_audio_ok: 'Import',
+    import_audio_modal_title: (i, n, name) => n > 1 ? `Import audio (${i} of ${n}): ${name}` : `Import audio: ${name}`,
+    import_audio_queued: n => n > 1 ? `${n} audio files added: Noted is processing them and they will appear in the list` : 'Audio added: Noted is processing it and it will appear in the list',
+    import_audio_err_not_found: 'The file was not found',
+    import_audio_err_bad_ext: 'That format is not audio or video',
+    import_audio_err_empty: 'The file is empty',
+    import_audio_err_no_ffmpeg: 'ffmpeg is missing for this format: update Noted (or import a WAV)',
+    import_audio_err_no_space: 'Not enough disk space to import it',
+    import_audio_err_copy_failed: 'The file could not be copied',
+    import_audio_error: 'Error importing the audio',
     export_transcript_btn: 'Export transcript',
     export_transcript_no_file: 'No transcript saved for this meeting',
     export_transcript_done: 'Transcript exported',
@@ -852,6 +893,7 @@ const T = {
     glossary_suggestions: 'Suggestions',
     glossary_suggestions_hint: 'Detected by Claude in your latest meetings. They are not applied until you approve them.',
     glossary_approve: 'Approve',
+    glossary_known: 'already in the glossary', glossary_approve_alias: 'Add misspelling',
     glossary_dismiss: 'Dismiss',
     glossary_corrects: 'Fixes',
     glossary_empty: 'No entries in this scope yet.',
@@ -880,7 +922,7 @@ const T = {
     tour_s4_title: 'Search all your minutes', tour_s4_desc: 'Search the content of all your minutes at once. Quick shortcut: Ctrl+F from any view.',
     tour_s5_title: 'Days or Projects', tour_s5_desc: 'Group your meetings by date or by project depending on what you need at each moment.',
     tour_s6_title: 'Your meetings', tour_s6_desc: 'Each recorded meeting appears here. Click to open it. Right-click to pin it to the top or delete it.',
-    tour_s7_title: 'Import transcript', tour_s7_desc: 'Have a transcript from a client or colleague? Import it directly and Noted will generate the minutes just as if it had recorded it itself.',
+    tour_s7_title: 'Import transcript or audio', tour_s7_desc: 'Have a transcript or a recording (WAV, MP3, M4A, MP4…) from a client or colleague? Import it directly and Noted will generate the minutes just as if it had recorded it itself.',
     tour_s8_title: 'Editable title', tour_s8_desc: 'The title is automatically generated from the content. Click on it to edit it whenever you want.',
     tour_s9_title: 'Detected project', tour_s9_desc: 'Noted tries to automatically detect which project each meeting belongs to. If it got it wrong, change it here.',
     tour_s10_title: 'Claude-generated minutes', tour_s10_desc: 'The body includes a summary of what was discussed, the decisions made and the automatically detected and assigned tasks.',
@@ -926,6 +968,8 @@ const T = {
     empty_sub: 'Tria una reunió de la llista per veure les actes i accions',
     loading: 'Carregant...', loading_meetings: 'Carregant reunions...',
     loading_actions: 'Carregant accions...', no_meetings: 'No hi ha reunions encara',
+    tab_shots: 'Captures', shots_copy: 'Copiar imatge', shots_open: 'Obrir', shots_goto: 'Anar al transcript',
+    shots_copied: 'Captura copiada: ja la pots enganxar', shots_copy_failed: 'No s\'ha pogut copiar la captura',
     tab_notes: 'Notes', tab_transcript: 'Transcripció', tab_actions: 'Gestionar accions', section_actions: 'Accions',
     copy_note: 'Copiar notes', copy_actions: 'Copiar accions',
     copy_transcript: 'Copiar transcripció', copy_transcript_done: 'Copiat', copy_failed: 'Error en copiar',
@@ -999,6 +1043,7 @@ const T = {
       ? `Eliminar la columna "${name}"? Les seves ${count} tasca(ques) passaran a "${target}".`
       : `Eliminar la columna "${name}"?`,
     toast_meeting_deleted: 'Reunió eliminada',
+    toast_trash_op_failed: 'No s\'ha pogut completar l\'operació. Els fitxers es conserven; tanca el que els faci servir i torna-ho a provar.',
     no_match_actions: 'No hi ha accions al panell. Mou accions des de "Gestionar accions".',
     toast_claude: 'Obrint Claude...', toast_terminal: 'Obrint terminal...', toast_outlook: 'Obrint Outlook...', toast_done: 'Acció marcada com a feta',
     toast_moved: 'Acció moguda al panell',
@@ -1229,6 +1274,23 @@ const T = {
     import_transcript_processing: 'Generant notes de la transcripció...',
     import_transcript_done: 'Notes generades de la transcripció importada',
     import_transcript_error: 'Error en importar la transcripció',
+    import_menu_tooltip: 'Importar',
+    import_menu_transcript: 'Importar transcripció (.txt)',
+    import_menu_audio: 'Importar àudio o vídeo…',
+    import_audio_name: 'Títol',
+    import_audio_when: 'Data i hora de la reunió',
+    import_audio_hint: 'Un àudio de fora és una sola pista: la transcripció no distingirà qui parla. Els participants es busquen a Outlook segons la data que posis.',
+    import_audio_cancel: 'Cancel·lar',
+    import_audio_ok: 'Importar',
+    import_audio_modal_title: (i, n, name) => n > 1 ? `Importar àudio (${i} de ${n}): ${name}` : `Importar àudio: ${name}`,
+    import_audio_queued: n => n > 1 ? `${n} àudios afegits: Noted els està processant i apareixeran a la llista` : 'Àudio afegit: Noted l\'està processant i apareixerà a la llista',
+    import_audio_err_not_found: 'No es troba el fitxer',
+    import_audio_err_bad_ext: 'Aquest format no és d\'àudio ni de vídeo',
+    import_audio_err_empty: 'El fitxer està buit',
+    import_audio_err_no_ffmpeg: 'Per importar aquest format falta ffmpeg: actualitza Noted (o importa un WAV)',
+    import_audio_err_no_space: 'No hi ha espai al disc per importar-lo',
+    import_audio_err_copy_failed: 'No s\'ha pogut copiar el fitxer',
+    import_audio_error: 'Error en importar l\'àudio',
     export_transcript_btn: 'Exportar transcripció',
     export_transcript_no_file: 'No hi ha transcripció desada per a aquesta reunió',
     export_transcript_done: 'Transcripció exportada',
@@ -1276,6 +1338,7 @@ const T = {
     glossary_suggestions: 'Suggeriments',
     glossary_suggestions_hint: 'Detectats per Claude a les teves últimes reunions. No s\'apliquen fins que els aprovis.',
     glossary_approve: 'Aprovar',
+    glossary_known: 'ja és al glossari', glossary_approve_alias: 'Afegir error',
     glossary_dismiss: 'Descartar',
     glossary_corrects: 'Corregeix',
     glossary_empty: 'Encara no hi ha entrades en aquest àmbit.',
@@ -1304,7 +1367,7 @@ const T = {
     tour_s4_title: 'Cercar a totes les actes', tour_s4_desc: 'Cerca al contingut de totes les actes alhora. Drecera ràpida: Ctrl+F des de qualsevol vista.',
     tour_s5_title: 'Dies o Projectes', tour_s5_desc: 'Agrupa les teves reunions per data o per projecte segons el que necessitis en cada moment.',
     tour_s6_title: 'Les teves reunions', tour_s6_desc: 'Cada reunió gravada apareix aquí. Fes clic per obrir-la. Clic dret per fixar-la a dalt o eliminar-la.',
-    tour_s7_title: 'Importar transcripció', tour_s7_desc: 'Tens una transcripció d\'un client o company? Importa-la directament i Noted generarà les actes igual que si l\'hagués gravat ell.',
+    tour_s7_title: 'Importar transcripció o àudio', tour_s7_desc: 'Tens una transcripció o una gravació (WAV, MP3, M4A, MP4…) d\'un client o company? Importa-la directament i Noted generarà les actes igual que si l\'hagués gravat ell.',
     tour_s8_title: 'Títol editable', tour_s8_desc: 'El títol es genera automàticament a partir del contingut. Fes clic per editar-lo quan vulguis.',
     tour_s9_title: 'Projecte detectat', tour_s9_desc: 'Noted intenta detectar automàticament a quin projecte pertany cada reunió. Si s\'ha equivocat, canvia-ho aquí.',
     tour_s10_title: 'Actes generades per Claude', tour_s10_desc: 'El cos inclou un resum del que s\'ha parlat, les decisions preses i les tasques detectades i assignades automàticament.',
@@ -1675,6 +1738,8 @@ async function recoverMeeting(id) {
     showToast(t('trash_recovered'));
     await loadTrash();
     try { if (typeof refreshMeetingList === 'function') await refreshMeetingList(); } catch (_) {}
+  } else {
+    showToast(t('toast_trash_op_failed'));
   }
 }
 
@@ -1684,6 +1749,7 @@ function purgeTrashMeeting(id, title) {
     async () => {
       const ok = await pywebview.api.purge_trash_meeting(id);
       if (ok) { showToast(t('trash_purged')); await loadTrash(); }
+      else showToast(t('toast_trash_op_failed'));
     },
     { title: t('trash_delete_forever'), okLabel: t('btn_delete') }
   );
@@ -1816,6 +1882,8 @@ function _confirmDeleteMeeting(pathToDelete, titleToDelete, elToRemove) {
 
         // Full refresh — also clears right panel if currentPath is gone
         await refreshMeetingList();
+      } else {
+        showToast(t('toast_trash_op_failed'));
       }
     },
     { title: t('confirm_delete_meeting_title'), okLabel: t('btn_delete') }
@@ -1839,7 +1907,7 @@ function dayLabel(dateStr) {
 
 function _updateActionBar(tab) {
   const show = (id, visible) => { const el = document.getElementById(id); if (el) el.style.display = visible ? '' : 'none'; };
-  const isSem = tab === 'semantic';
+  const isSem = tab === 'semantic' || tab === 'shots';    // pestañas con sus propios controles
 
   // Standard buttons — all hidden on semantic tab
   show('btn-claude',            !isSem && tab !== 'transcript');
@@ -1863,9 +1931,9 @@ function _updateActionBar(tab) {
   if (mailBtn) mailBtn.title = tab === 'actions' ? t('email_actions') : tab === 'transcript' ? t('email_transcript') : t('send_email');
 
   // Semantic-specific action buttons
-  show('btn-sem-folder',    isSem);
-  show('btn-sem-regen',     isSem);
-  show('btn-sem-ontoforge', isSem);
+  show('btn-sem-folder',    tab === 'semantic');
+  show('btn-sem-regen',     tab === 'semantic');
+  show('btn-sem-ontoforge', tab === 'semantic');
 
   // Stickies layer only visible on notes tab
   const stickyLayer = document.getElementById('sticky-layer');
@@ -1885,12 +1953,14 @@ async function openMeeting(path) {
   const panel = document.getElementById('main-panel');
   panel.innerHTML = `<div class="loading">${t('loading')}</div>`;
 
-  const [minutesHtml, actions, transcriptText, semanticInfo] = await Promise.all([
+  const [minutesHtml, actions, transcriptText, semanticInfo, shots] = await Promise.all([
     pywebview.api.get_minutes_html(path),
     pywebview.api.get_actions(path),
     pywebview.api.get_transcript_text(path).catch(() => null),
     pywebview.api.get_semantic_info(path).catch(() => ({})),
+    pywebview.api.list_screenshots(path).catch(() => []),
   ]);
+  const hasShots = Array.isArray(shots) && shots.length > 0;
   const hasSemantic = !!(semanticInfo && semanticInfo.generated_at);
   _currentSemanticInfo = semanticInfo || {};
 
@@ -1956,6 +2026,7 @@ async function openMeeting(path) {
           ${t('tab_actions')} ${pendingCount > 0 ? `<span class="tab-badge">${pendingCount}</span>` : ''}
         </button>
         <button class="detail-tab" id="tab-transcript" data-tab="transcript">${t('tab_transcript')}</button>
+        ${hasShots ? `<button class="detail-tab" id="tab-shots" data-tab="shots">${t('tab_shots')} <span class="tab-badge">${shots.length}</span></button>` : ''}
         ${hasSemantic ? `<button class="detail-tab" id="tab-semantic" data-tab="semantic">${t('tab_semantic')}</button>` : ''}
       </div>
       <div class="minutes-section" id="section-notes">
@@ -1974,8 +2045,9 @@ async function openMeeting(path) {
       </div>
       <div class="transcript-section hidden" id="section-transcript">
         ${transcriptText ? '<div id="meeting-ask"></div>' : ''}
-        <div class="transcript-content">${transcriptText ? escHtml(transcriptText) : `<em style="color:var(--muted)">${t('no_minutes')}</em>`}</div>
+        <div class="transcript-content">${transcriptText ? transcriptHtml(transcriptText) : `<em style="color:var(--muted)">${t('no_minutes')}</em>`}</div>
       </div>
+      ${hasShots ? `<div class="shots-section hidden" id="section-shots"></div>` : ''}
       ${hasSemantic ? `<div class="semantic-section hidden" id="section-semantic" data-path="${escHtml(path)}"></div>` : ''}
       <div id="sticky-layer" class="sticky-layer"></div>
     </div>`;
@@ -2032,6 +2104,13 @@ async function openMeeting(path) {
   });
   document.addEventListener('click', () => document.getElementById('action-menu')?.classList.add('hidden'));
 
+  document.querySelector('.transcript-content')?.addEventListener('click', (e) => {
+    const shot = e.target.closest('.tx-shot');
+    if (!shot) return;
+    e.preventDefault();
+    pywebview.api.open_screenshot(path, shot.dataset.file);
+  });
+
   // Context-aware copy
   document.getElementById('btn-copy').addEventListener('click', async () => {
     const activeTab = document.querySelector('.detail-tab.active')?.dataset.tab || 'notes';
@@ -2077,7 +2156,9 @@ async function openMeeting(path) {
       document.getElementById('section-actions').classList.toggle('hidden', which !== 'actions');
       document.getElementById('section-transcript').classList.toggle('hidden', which !== 'transcript');
       document.getElementById('section-semantic')?.classList.toggle('hidden', which !== 'semantic');
+      document.getElementById('section-shots')?.classList.toggle('hidden', which !== 'shots');
       if (which === 'semantic') renderSemanticTab(path);
+      if (which === 'shots') renderShotsTab(path, shots);
       _updateActionBar(which);
       panel.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -2531,14 +2612,6 @@ function _syncBucketFromStatus(task, newStatus) {
   pywebview.api.update_task(task.id, { bucket_id: targetBucket });
 }
 
-function _syncStatusFromBucket(task, newBucketId) {
-  const targetStatus = BUCKET_TO_STATUS[newBucketId];
-  if (!targetStatus) return;
-  if (task.status === targetStatus) return;
-  task.status = targetStatus;
-  pywebview.api.update_task(task.id, { status: targetStatus });
-}
-
 function _statusLabel(s) {
   if (!s) return t('status_not_started');
   const key = 'status_' + s;
@@ -2581,11 +2654,6 @@ function setTaskView(view) {
   document.getElementById('btn-view-board')?.classList.toggle('active', _boardView);
   document.getElementById('task-board-body')?.classList.toggle('is-board', _boardView);
   renderTaskBoard();
-}
-
-function _setSortBy(val) {
-  _sortBy = val || null;
-  renderKanbanBoard();
 }
 
 function _setGroupBy(val) {
@@ -3426,21 +3494,6 @@ function _onColDropStatus(event, targetId) {
 function _onKanbanCardClick(event, taskId) {
   if (event.target.closest('[contenteditable]')) return;
   openTaskDetail(taskId);
-}
-
-async function _addBucket() {
-  const name = prompt(t('bucket_name_prompt'), t('bucket_new_name'));
-  if (!name || !name.trim()) return;
-  const colors = ['#6b7280','#3b82f6','#8b5cf6','#ec4899','#f59e0b','#10b981','#ef4444','#06b6d4'];
-  const bucket = {
-    id: 'bucket-' + Date.now(),
-    name: name.trim(),
-    color: colors[_buckets.length % colors.length],
-    order: _buckets.length,
-  };
-  _buckets.push(bucket);
-  await pywebview.api.save_buckets(_buckets);
-  renderKanbanBoard();
 }
 
 async function _deleteBucket(bucketId) {
@@ -4288,37 +4341,6 @@ async function saveWhisperModel(model) {
   showToast(t('toast_model_saved'));
 }
 
-// ── Per-project field save ────────────────────────────────────────────────────
-
-const _projectSaveTimers = {};
-
-function scheduleProjectSave(pid) {
-  clearTimeout(_projectSaveTimers[pid]);
-  _projectSaveTimers[pid] = setTimeout(() => saveProjectFields(pid), 800);
-}
-
-async function saveProjectFields(pid) {
-  const card = document.querySelector(`.project-settings-item[data-proj-id="${pid}"]`);
-  if (!card) return;
-  const projects = await pywebview.api.get_projects();
-  const proj = projects.find(p => p.id === pid);
-  if (!proj) return;
-  card.querySelectorAll('[data-proj-field]').forEach(input => {
-    const field = input.dataset.projField;
-    if (field === 'stakeholders') {
-      proj.stakeholders = input.value.split(',').map(s => s.trim()).filter(Boolean);
-    } else {
-      proj[field] = input.value.trim();
-    }
-  });
-  await pywebview.api.save_project(proj);
-}
-
-async function openProjectDir(dir) {
-  if (!dir || !dir.trim()) return;
-  await pywebview.api.open_project_dir(dir.trim());
-}
-
 // ── Project settings management ───────────────────────────────────────────────
 
 let _newProjectFolder = '';
@@ -4773,42 +4795,6 @@ const _UNDEFINED_TERMS = [
   'structured approval', 'no hard date',
 ];
 
-function parseDeadlineSortKey(str) {
-  if (!str) return '9999-99-99';
-  const s = str.toLowerCase().trim();
-
-  // Grupo 1: ASAP
-  if (_ASAP_TERMS.some(term => s.includes(term))) return '0000-00-00';
-
-  // ISO directo
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-
-  // Grupo 2: intentar extraer fecha real
-  const yearM = s.match(/\b(20\d{2})\b/);
-  const year  = yearM ? yearM[1] : String(new Date().getFullYear());
-
-  const monthKeys = Object.keys(_MONTHS).sort((a, b) => b.length - a.length);
-  let month = null;
-  for (const key of monthKeys) {
-    if (s.includes(key)) { month = _MONTHS[key]; break; }
-  }
-
-  if (month) {
-    const sNoYear = s.replace(/\b20\d{2}\b/g, '');
-    const dayM    = sNoYear.match(/\b([12]?\d|3[01])\b/);
-    let day = dayM ? parseInt(dayM[1]) : 1;
-    if (day < 1 || day > 31) day = 1;
-    if (/\bend\b/.test(s)) day = 28;
-    return `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-  }
-
-  // Grupo 3: relativo sin fecha
-  if (_RELATIVE_TERMS.some(term => s.includes(term))) return '8888-88-88';
-
-  // Grupo 4: indefinido (default)
-  return '9999-99-99';
-}
-
 // ── Acciones ──────────────────────────────────────────────────────────────────
 
 let _pendingPanelAction = null;
@@ -4924,39 +4910,6 @@ async function globalLaunchRun(path, index, workingDir, prompt) {
     showToast(t('toast_terminal'));
     await pywebview.api.execute_action(path, index);
   }
-}
-
-async function markDone(path, index) {
-  await pywebview.api.mark_done(path, index);
-  const card = document.getElementById('card-' + index);
-  if (card) {
-    card.classList.add('done');
-    card.querySelector('.action-title')?.classList.add('done-text');
-    const execBtn = card.querySelector('[data-exec]');
-    if (execBtn) { execBtn.textContent = t('btn_reexecute'); execBtn.className = 'btn btn-ghost btn-sm'; }
-    const doneBtn = card.querySelector('[data-done]');
-    if (doneBtn) { doneBtn.textContent = t('btn_done_state'); doneBtn.style.opacity = '0.5'; }
-  }
-  await refreshPendingBadge();
-  showToast(t('toast_done'));
-}
-
-async function globalMarkDone(path, index, gi) {
-  await pywebview.api.mark_done(path, index);
-
-  // Sync in-memory state so filter re-renders (pending↔done) stay consistent
-  const action = allPending.find(a => a.minutes_path === path && a.index === index);
-  if (action) action.executed = true;
-
-  const item = document.getElementById('gitem-' + gi);
-  if (item) {
-    item.classList.add('done');
-    item.querySelector('.global-action-title')?.classList.add('done-text');
-    const btn = item.querySelector('[data-gcheck]');
-    if (btn) { btn.textContent = t('btn_done_state'); btn.style.opacity = '0.5'; }
-  }
-  await refreshPendingBadge();
-  showToast(t('toast_done'));
 }
 
 async function savePrompt(path, index, value) {
@@ -5264,6 +5217,90 @@ async function importTranscript() {
   }, 2000);
 }
 
+// ── Importar audio o vídeo ────────────────────────────────────────────────────
+// El "+" abre un menú: transcript (.txt, como siempre) o audio. Para el audio se
+// elige el archivo, se pregunta título y fecha de cada uno, y el panel lo COPIA a
+// inbox/: el daemon lo convierte y lo procesa como a cualquier reunión.
+
+function toggleImportMenu(ev) {
+  if (ev) ev.stopPropagation();
+  document.getElementById('import-menu')?.classList.toggle('hidden');
+}
+
+function closeImportMenu() {
+  document.getElementById('import-menu')?.classList.add('hidden');
+}
+
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('.import-wrap')) closeImportMenu();
+});
+
+let _importAudioQueue = [];
+let _importAudioTotal = 0;
+let _importAudioOk = 0;
+
+async function importAudio() {
+  let files = [];
+  try { files = await pywebview.api.pick_audio_files(); } catch (_) {
+    showToast(t('import_audio_error'));
+    return;
+  }
+  if (!files || !files.length) return;   // el usuario canceló el selector
+  _importAudioQueue = files.slice();
+  _importAudioTotal = files.length;
+  _importAudioOk = 0;
+  nextImportAudio();
+}
+
+function nextImportAudio() {
+  const item = _importAudioQueue[0];
+  if (!item) { finishImportAudio(); return; }
+  const done = _importAudioTotal - _importAudioQueue.length;
+  document.getElementById('import-audio-title').textContent =
+    t('import_audio_modal_title', done + 1, _importAudioTotal, item.name);
+  const name = document.getElementById('import-audio-name');
+  name.value = item.title || '';
+  document.getElementById('import-audio-when').value = item.when || '';
+  document.getElementById('import-audio-modal').classList.remove('hidden');
+  setTimeout(() => name.select(), 60);
+}
+
+async function confirmImportAudio() {
+  const item = _importAudioQueue.shift();
+  if (!item) return;
+  const title = document.getElementById('import-audio-name').value.trim();
+  const when = document.getElementById('import-audio-when').value;
+  document.getElementById('import-audio-modal').classList.add('hidden');
+  let r;
+  try {
+    r = await pywebview.api.import_audio(item.path, title, when);
+  } catch (_) {
+    r = { ok: false, error: 'copy_failed' };
+  }
+  if (r && r.ok) {
+    _importAudioOk++;
+  } else {
+    const key = 'import_audio_err_' + ((r && r.error) || 'copy_failed');
+    showToast(t(key) === key ? t('import_audio_error') : t(key));
+  }
+  nextImportAudio();
+}
+
+function cancelImportAudio() {
+  _importAudioQueue = [];
+  finishImportAudio();
+}
+
+function finishImportAudio() {
+  document.getElementById('import-audio-modal')?.classList.add('hidden');
+  if (_importAudioOk > 0) {
+    showToast(t('import_audio_queued', _importAudioOk));
+    // El daemon tarda unos segundos en recogerlo de inbox/: se refresca la lista.
+    setTimeout(() => { refreshMeetingList(); }, 8000);
+  }
+  _importAudioOk = 0;
+}
+
 // ── Búsqueda ──────────────────────────────────────────────────────────────────
 
 function onSearch(query) {
@@ -5341,6 +5378,54 @@ function escHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+// Las capturas que nombra el transcript ("[00:30] [Captura]: <archivo>.png") son
+// enlaces: estan junto a las minutas, y la app las abre (open_screenshot).
+const _SHOT_RE = /([^\s<>"'\\/:]+_screenshot_(?:p\d+_)?\d{2,}-\d{2}(?:_\d+)?\.png)/g;
+function transcriptHtml(text) {
+  return escHtml(text).replace(_SHOT_RE, '<a href="#" class="tx-shot" data-file="$1">$1</a>');
+}
+
+// Pestaña «Capturas»: miniaturas con su minuto, y por cada una copiar (al portapapeles,
+// lista para pegar), abrir a tamaño completo e ir a su linea del transcript.
+function renderShotsTab(path, shots) {
+  const box = document.getElementById('section-shots');
+  if (!box || box.dataset.ready) return;
+  box.dataset.ready = '1';
+  box.innerHTML = `<div class="shots-grid">${shots.map(s => `
+    <div class="shot-card" data-file="${escHtml(s.file)}">
+      <div class="shot-thumb"><img alt="${escHtml(s.time)}" data-thumb="${escHtml(s.file)}"></div>
+      <div class="shot-bar">
+        <span class="shot-time">${escHtml(s.time)}</span>
+        <button class="btn btn-primary btn-sm" data-shot="copy">${t('shots_copy')}</button>
+        <button class="btn btn-ghost btn-sm" data-shot="open">${t('shots_open')}</button>
+        <button class="btn btn-ghost btn-sm" data-shot="goto">${t('shots_goto')}</button>
+      </div>
+    </div>`).join('')}</div>`;
+  box.querySelectorAll('img[data-thumb]').forEach(async img => {
+    const url = await pywebview.api.get_screenshot_thumb(path, img.dataset.thumb).catch(() => '');
+    if (url) img.src = url;
+  });
+  box.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-shot]');
+    const card = e.target.closest('.shot-card');
+    if (!card) return;
+    const file = card.dataset.file;
+    const what = btn ? btn.dataset.shot : 'open';          // pulsar la miniatura la abre
+    if (what === 'copy') {
+      const ok = await pywebview.api.copy_screenshot(path, file);
+      showToast(t(ok ? 'shots_copied' : 'shots_copy_failed'));
+    } else if (what === 'open') {
+      pywebview.api.open_screenshot(path, file);
+    } else if (what === 'goto') {
+      document.getElementById('tab-transcript')?.click();
+      setTimeout(() => {
+        const link = [...document.querySelectorAll('.tx-shot')].find(a => a.dataset.file === file);
+        if (link) { link.scrollIntoView({ behavior: 'smooth', block: 'center' }); link.classList.add('tx-shot-flash'); }
+      }, 50);
+    }
+  });
 }
 
 function showToast(msg) {
@@ -5560,16 +5645,6 @@ function dismissRun(runId) {
   const list = document.getElementById('runs-list');
   if (!list.children.length) closeRunsPanel();
   else updateRunsFab();
-}
-
-async function sendFollowup(runId) {
-  const el = document.getElementById('followup-' + runId);
-  if (!el) return;
-  const msg = el.value.trim();
-  if (!msg) return;
-  el.value = '';
-  const newRunId = await pywebview.api.send_action_followup(runId, msg);
-  if (newRunId) addRunCard(newRunId);
 }
 
 // ── Regenerar minutas ─────────────────────────────────────────────────────────
@@ -5866,7 +5941,7 @@ async function updatePipelineFooter() {
       <div class="pipeline-job-card ${dotClass}">
         <div class="pipeline-job-header">
           <span class="pipeline-job-dot ${dotClass}"></span>
-          <span class="pipeline-job-label">${escHtml(mainLine)}</span>
+          <span class="pipeline-job-label" title="${escHtml(mainLine)}">${escHtml(mainLine)}</span>
           ${timeText}
           ${elapsedHtml}
           ${cancelHtml}
@@ -6576,14 +6651,22 @@ function _glSourceLabel(src) {
   return String(src || '').replace(/^\d{8}_\d{4}_/, '').replace(/_/g, ' ');
 }
 
-function _glRow(e, i, actions, extraClass = '') {
+// ¿El término de una sugerencia ya está en el glosario (en el ámbito elegido)? Entonces
+// aprobarla NO crea otra entrada: solo añade el error nuevo a la que ya existe.
+function _glKnownTerm(term) {
+  const k = String(term || '').trim().toLowerCase();
+  return (_glossary.entries || []).some(
+    e => (e.project || '') === _glScope && String(e.term).trim().toLowerCase() === k);
+}
+
+function _glRow(e, i, actions, extraClass = '', known = false) {
   const fixes = e.aliases.length
     ? `${escHtml(t('glossary_corrects'))}: <b>${e.aliases.map(escHtml).join(', ')}</b>` : '';
   const meta = [e.meaning ? escHtml(e.meaning) : '', fixes,
                 e.source ? escHtml(_glSourceLabel(e.source)) : ''].filter(Boolean).join(' · ');
   return `<div class="gl-row ${extraClass}">
     <div class="gl-main">
-      <div class="gl-term">${escHtml(e.term)}</div>
+      <div class="gl-term">${escHtml(e.term)}${known ? ` <span class="gl-known">${escHtml(t('glossary_known'))}</span>` : ''}</div>
       ${meta ? `<div class="gl-meta">${meta}</div>` : ''}
     </div>
     <div class="gl-actions">${actions}</div>
@@ -6613,11 +6696,14 @@ function _renderGlossaryDrawer() {
   // Sugerencias pendientes (no tienen ámbito: se aprueban en el que esté elegido).
   const sugg = _glossary.suggestions || [];
   document.getElementById('gl-suggestions-block').classList.toggle('hidden', !sugg.length);
-  document.getElementById('gl-suggestions').innerHTML = sugg.map((s, i) => _glRow(s, i,
-    `<button class="btn btn-primary btn-sm" data-gl="approve" data-i="${i}">${escHtml(t('glossary_approve'))}</button>
+  document.getElementById('gl-suggestions').innerHTML = sugg.map((s, i) => {
+    const known = _glKnownTerm(s.term);
+    return _glRow(s, i,
+    `<button class="btn btn-primary btn-sm" data-gl="approve" data-i="${i}">${escHtml(t(known ? 'glossary_approve_alias' : 'glossary_approve'))}</button>
      <button class="btn btn-ghost btn-sm" data-gl="edit-sugg" data-i="${i}">${escHtml(t('btn_edit'))}</button>
      <button class="btn btn-ghost btn-sm" data-gl="dismiss" data-i="${i}">${escHtml(t('glossary_dismiss'))}</button>`,
-    'gl-sugg')).join('');
+    'gl-sugg', known);
+  }).join('');
 
   // Entradas del ámbito, agrupadas por categoría.
   _glVisible = (_glossary.entries || []).filter(e => (e.project || '') === _glScope);

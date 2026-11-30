@@ -19,6 +19,32 @@ from transcriber import TranscriptionDeferred as _Deferred
 _CANCEL_FILE = PROJECT_DIR / '.cancelled_jobs.txt'
 
 
+def _write_text_atomic(path: Path, text: str) -> bool:
+    """Escribe al lado y renombra encima (como minutes_generator.save_minutes):
+    con el disco lleno no deja un fichero a medias. El renombrado se reintenta si
+    Windows tiene el destino abierto (antivirus, indexador). False si falla."""
+    import os
+    tmp = path.with_name(path.name + '.tmp')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(text, encoding='utf-8')
+        for intento in range(10):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:
+                if intento == 9:
+                    raise
+                time.sleep(0.05)
+    except Exception as e:
+        log.warning(f"No se pudo escribir {path.name}: {e}")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return False
+
+
 def _slug_title(slug: str) -> str:
     """Titulo legible de la parte del nombre de fichero tras la fecha. Solo se
     pone en mayuscula la primera letra: .title() minusculizaba el resto y
@@ -59,9 +85,9 @@ _STR = {
     'es': dict(
         record_now='Grabar ahora', stop='Parar grabacion',
         record_now_live='Grabar ahora (transcript en vivo)',
-        switch_live='Activar transcript en vivo',
-        add_context='Añadir contexto a grabacion',
-        cancel_recording='Cancelar grabacion (sin guardar)',
+        switch_live='Transcript en vivo',
+        add_context='Añadir nota…',
+        cancel_recording='Descartar grabación…',
         view_minutes='Abrir la aplicacion',
         quit='Salir',
         recordings_queued='{n} grabaciones en cola',
@@ -78,6 +104,10 @@ _STR = {
         minutes_pending_session=('Claude no tiene la sesión iniciada. La reunión queda guardada con su título y su '
                                  'transcript, y las minutas se generarán solas en cuanto ejecutes «claude auth login» '
                                  'en una terminal.'),
+        login_expiring=('La sesión de Claude caduca en {when}. Abre una terminal y ejecuta «claude auth login» '
+                        'para que las minutas sigan funcionando.'),
+        login_when_days='{n} día(s)',
+        login_when_hours='{n} hora(s)',
         minutes_pending_missing=('No se encuentra Claude Code. La reunión queda guardada con su título y su '
                                  'transcript, y las minutas se generarán solas cuando vuelva a estar instalado.'),
         minutes_pending=('Claude no ha podido generar las minutas. La reunión queda guardada con su título y su '
@@ -85,8 +115,7 @@ _STR = {
         untitled='Reunión {time}',
         mic_only='Grabando SOLO tu microfono: no se captura el audio de los demas. Si usas auriculares, sus voces no quedaran en la grabacion.',
         mic_unavailable='No se pudo acceder al micrófono. Comprueba que no lo usa otra app.',
-        mic_menu_muted='Micrófono: {name} — SILENCIADO (clic para activar)',
-        mic_menu_active='Micrófono: {name} — activo (clic para silenciar)',
+        mic_mute='Silenciar micrófono',
         mic_tip_muted='micro SILENCIADO',
         mic_muted_warning='Tu micrófono ({name}) está silenciado en Windows: no se grabará tu voz. Actívalo desde el menú de Noted.',
         disk_full='Disco lleno: Noted guarda el audio en memoria y lo escribirá en cuanto haya espacio. Libera espacio.',
@@ -99,10 +128,10 @@ _STR = {
         disk_low='Queda poco espacio en disco ({gb:.1f} GB). Noted sigue grabando.',
         disk_critical='Disco casi lleno ({gb:.1f} GB). Libera espacio: mientras tanto Noted guarda el audio en memoria.',
         disk_critical_reserve='Disco casi lleno ({gb:.1f} GB): Noted ha liberado su reserva de {released:.0f} GB para seguir grabando. Libera espacio.',
-        cancel_job='Descartar esta reunion (papelera)',
+        cancel_job='Descartar esta reunión…',
         job_cancelled='Reunion descartada: el audio y lo generado se han movido a la papelera.',
         ctx_title='Contexto / objetivo de la reunion',
-        ctx_subtitle='Se usara al generar las minutas',
+        ctx_subtitle='Entra en el transcript en el minuto {time}; puedes añadir varias',
         ctx_save='Guardar',
         ctx_cancel='Cancelar',
         cap_menu='Capturar pantalla de Teams',
@@ -110,15 +139,24 @@ _STR = {
         cap_no_window=('No encuentro la ventana de la reunion de Teams: no se ha guardado nada. '
                        'Si la reunion tiene un dialogo abierto, cierralo y vuelve a capturar.'),
         cap_minimized='La ventana de Teams esta minimizada: abrela y vuelve a capturar.',
+        cap_covered='Otra ventana tapa la de la reunion: pon la reunion delante y vuelve a capturar.',
         cap_blocked='Teams no deja capturar esta reunion: no se ha guardado nada.',
         cap_failed='No se pudo guardar la captura (el detalle esta en noted.log).',
+        cap_line_label='Captura',
+        ctx_saved='Nota guardada en el minuto {time}: entrara en el transcript.',
+        ctx_save_failed='No se pudo guardar la nota (el detalle esta en noted.log).',
+        ctx_note_label='Nota de {name}',
+        ctx_note_label_anon='Nota',
+        confirm_discard_rec='¿Descartar esta grabación? Se borra el audio y no se puede recuperar.',
+        confirm_discard_job='¿Descartar esta reunión? Su audio y lo generado van a la papelera.',
+        discard_changed='La grabación cambió mientras confirmabas: no se ha descartado nada.',
     ),
     'en': dict(
         record_now='Record now', stop='Stop recording',
         record_now_live='Record now (live transcript)',
-        switch_live='Turn on live transcript',
-        add_context='Add context to recording',
-        cancel_recording='Cancel recording (discard)',
+        switch_live='Live transcript',
+        add_context='Add note…',
+        cancel_recording='Discard recording…',
         view_minutes='Open the app',
         quit='Quit',
         recordings_queued='{n} recordings in queue',
@@ -135,6 +173,10 @@ _STR = {
         minutes_pending_session=('Claude is not signed in. The meeting is saved with its title and transcript, and '
                                  'the minutes will be generated on their own as soon as you run «claude auth login» '
                                  'in a terminal.'),
+        login_expiring=('Your Claude session expires in {when}. Open a terminal and run «claude auth login» '
+                        'so meeting minutes keep working.'),
+        login_when_days='{n} day(s)',
+        login_when_hours='{n} hour(s)',
         minutes_pending_missing=('Claude Code was not found. The meeting is saved with its title and transcript, and '
                                  'the minutes will be generated on their own once it is installed again.'),
         minutes_pending=('Claude could not generate the minutes. The meeting is saved with its title and '
@@ -142,8 +184,7 @@ _STR = {
         untitled='Meeting {time}',
         mic_only='Recording your microphone ONLY — system audio is not being captured. If you are on a headset, the others will not be in the recording.',
         mic_unavailable='Could not access the microphone. Check that no other app is using it.',
-        mic_menu_muted='Microphone: {name} — MUTED (click to unmute)',
-        mic_menu_active='Microphone: {name} — on (click to mute)',
+        mic_mute='Mute microphone',
         mic_tip_muted='mic MUTED',
         mic_muted_warning='Your microphone ({name}) is muted in Windows: your voice will not be recorded. Unmute it from the Noted menu.',
         disk_full='Disk full: Noted keeps the audio in memory and will write it as soon as there is space. Free up some space.',
@@ -156,10 +197,10 @@ _STR = {
         disk_low='Low disk space ({gb:.1f} GB left). Noted keeps recording.',
         disk_critical='Disk almost full ({gb:.1f} GB). Free up some space: meanwhile Noted keeps the audio in memory.',
         disk_critical_reserve='Disk almost full ({gb:.1f} GB): Noted released its {released:.0f} GB reserve to keep recording. Free up some space.',
-        cancel_job='Discard this meeting (bin)',
+        cancel_job='Discard this meeting…',
         job_cancelled='Meeting discarded: the audio and generated files were moved to the bin.',
         ctx_title='Meeting context / goal',
-        ctx_subtitle='Will be used when generating the minutes',
+        ctx_subtitle='Goes into the transcript at {time}; you can add several',
         ctx_save='Save',
         ctx_cancel='Cancel',
         cap_menu='Capture Teams screen',
@@ -167,8 +208,17 @@ _STR = {
         cap_no_window=('Teams meeting window not found: nothing was saved. '
                        'If the meeting has a dialog open, close it and capture again.'),
         cap_minimized='The Teams window is minimized: restore it and capture again.',
+        cap_covered='Another window covers the meeting: bring the meeting to the front and capture again.',
         cap_blocked='Teams blocks screenshots in this meeting: nothing was saved.',
         cap_failed='The screenshot could not be saved (details in noted.log).',
+        cap_line_label='Screenshot',
+        ctx_saved='Note saved at {time}: it will go into the transcript.',
+        ctx_save_failed='The note could not be saved (details in noted.log).',
+        ctx_note_label='Note by {name}',
+        ctx_note_label_anon='Note',
+        confirm_discard_rec='Discard this recording? The audio is deleted and cannot be recovered.',
+        confirm_discard_job='Discard this meeting? Its audio and generated files go to the bin.',
+        discard_changed='The recording changed while you were confirming: nothing was discarded.',
     ),
 }
 
@@ -195,6 +245,13 @@ DISK_TOAST_EVERY_S = 120.0
 RETRY_PENDING_FIRST_S = 120.0
 RETRY_PENDING_EVERY_S = 900.0
 RETRY_PENDING_MAX = 3
+# Aviso de que la sesion de Claude esta a punto de caducar (ver _check_claude_login):
+# se mira poco despues de arrancar y luego cada pocas horas; se avisa desde que
+# quedan LOGIN_WARN_DAYS dias, como mucho una vez cada LOGIN_WARN_EVERY_S.
+LOGIN_CHECK_FIRST_S = 300.0
+LOGIN_CHECK_EVERY_S = 6 * 3600.0
+LOGIN_WARN_DAYS = 3
+LOGIN_WARN_EVERY_S = 24 * 3600.0
 
 
 def _make_icon(color: str):
@@ -210,6 +267,9 @@ _ICON_RECORDING  = _make_icon('#f38ba8')
 _ICON_PROCESSING = _make_icon('#f9e2af')
 
 _MIC_POLL_S = 2
+# szTip de Windows: 128 caracteres con el nulo final; con uno mas, pystray lanza
+# ValueError y el tooltip se queda sin actualizar.
+_TIP_MAX = 127
 _BADGED: dict[int, object] = {}
 
 
@@ -231,6 +291,16 @@ def _with_mic_badge(img):
     return out
 
 
+def _ask_yes_no(title: str, text: str) -> bool:
+    """Si/No de Windows (MessageBoxW), encima de todo y con 'No' por defecto: un
+    Enter de mas no descarta nada."""
+    import ctypes
+    MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2 = 0x4, 0x30, 0x100
+    MB_SETFOREGROUND, MB_TOPMOST, IDYES = 0x10000, 0x40000, 6
+    flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST
+    return ctypes.windll.user32.MessageBoxW(None, text, title, flags) == IDYES
+
+
 class TrayApp:
     def __init__(self, recorder, detector):
         self._recorder = recorder
@@ -241,6 +311,7 @@ class TrayApp:
         self._recording_start: float | None = None
         self._recording_path: Path | None = None
         self._ticker_stop = threading.Event()
+        self._status_lock = threading.Lock()     # ver _write_status
         self._processing_msg: str = ''
         self._current_job: dict = {}
 
@@ -288,48 +359,67 @@ class TrayApp:
         threading.Thread(target=self._mic_poller, daemon=True, name='MicStatusPoller').start()
         threading.Thread(target=self._recover_pending, daemon=True, name='PipelineRecovery').start()
         threading.Thread(target=self._retry_pending_loop, daemon=True, name='PendingMinutesRetry').start()
+        threading.Thread(target=self._login_expiry_loop, daemon=True, name='ClaudeLoginWatch').start()
         threading.Thread(target=self._notification_poller, daemon=True, name='NotificationPoller').start()
         if (PROJECT_DIR / 'email_brain_updater.py').exists():
             self._start_daily_brain_scan()
 
     def start(self):
         import pystray
-        s = _STR.get(get_ui_language(), _STR['en'])
-        self._icon = pystray.Icon(
-            'Noted',
-            _ICON_IDLE,
-            'Noted',
-            menu=pystray.Menu(
-                pystray.MenuItem(lambda _: s['stop'] if self._recorder.is_recording else s['record_now'],
-                                 self._toggle_recording),
-                pystray.MenuItem(s['record_now_live'], self._record_now_live,
-                                 visible=lambda _: not self._recorder.is_recording),
-                pystray.MenuItem(s['switch_live'], self._switch_live_from_menu,
-                                 visible=lambda _: bool(self._recorder.is_recording
-                                                        and self._rec_mode != 'live')),
-                pystray.MenuItem(s['add_context'],
-                                 self._add_context,
-                                 visible=lambda _: bool(self._recorder.is_recording)),
-                pystray.MenuItem(s['cap_menu'],
-                                 self._capture_screen,
-                                 visible=lambda _: bool(self._recorder.is_recording)),
-                pystray.MenuItem(lambda _: (s['cancel_recording'] if self._recorder.is_recording
-                                            else s['cancel_job']),
-                                 self._cancel_recording,
-                                 visible=lambda _: bool(self._recorder.is_recording
-                                                        or self._active_job_stem())),
-                pystray.MenuItem(lambda _: self._mic_menu_label(),
-                                 self._toggle_mic_mute,
-                                 visible=lambda _: getattr(self, '_mic_state', None) is not None),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem(s['view_minutes'], self._open_actions_ui, default=True),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem(s['quit'], self._quit),
-            )
-        )
+        self._icon = pystray.Icon('Noted', _ICON_IDLE, 'Noted', menu=self._build_menu())
         self._icon.run()
 
+    def _build_menu(self):
+        """El menu de la bandeja, agrupado por uso: arriba lo que se pulsa durante
+        la llamada; luego los interruptores, con su marca; parar y descartar
+        aparte, y descartar pregunta antes. pystray oculta lo que no toca y los
+        separadores que sobran."""
+        import pystray
+        s = _STR.get(get_ui_language(), _STR['en'])
+        sep = pystray.Menu.SEPARATOR
+
+        def recording(_):
+            return bool(self._recorder.is_recording)
+
+        def idle(_):
+            return not self._recorder.is_recording
+
+        return pystray.Menu(
+            pystray.MenuItem(s['record_now'], self._record_now, visible=idle),
+            pystray.MenuItem(s['record_now_live'], self._record_now_live, visible=idle),
+            pystray.MenuItem(s['cap_menu'], self._capture_screen, visible=recording),
+            pystray.MenuItem(s['add_context'], self._add_context, visible=recording),
+            sep,
+            # En vivo se enciende a mitad de la reunion pero no se apaga: marcado y gris.
+            pystray.MenuItem(s['switch_live'], self._switch_live_from_menu,
+                             checked=lambda _: self._rec_mode == 'live',
+                             enabled=lambda _: self._rec_mode != 'live',
+                             visible=recording),
+            pystray.MenuItem(s['mic_mute'], self._toggle_mic_mute,
+                             checked=lambda _: self._mic_muted(),
+                             visible=lambda _: getattr(self, '_mic_state', None) is not None),
+            sep,
+            pystray.MenuItem(s['stop'], self._stop_recording, visible=recording),
+            pystray.MenuItem(lambda _: s['cancel_recording'] if self._recorder.is_recording else s['cancel_job'],
+                             self._confirm_cancel,
+                             visible=lambda _: bool(self._recorder.is_recording or self._active_job_stem())),
+            sep,
+            pystray.MenuItem(s['view_minutes'], self._open_actions_ui, default=True),
+            sep,
+            pystray.MenuItem(s['quit'], self._quit),
+        )
+
     def _write_status(self):
+        """.pipeline_status.json lo escriben el ticker y quien cambia de estado,
+        desde hilos distintos. Sin el lock, la ultima escritura del ticker podia
+        llegar despues de la de set_recording(False) y dejar "grabando" hasta el
+        siguiente cambio: el 29/10/2026, al descartar una grabacion, el panel y la
+        puerta de reinicio la siguieron viendo en curso. Con el lock, quien
+        escribe el ultimo lee el estado de ese momento."""
+        with self._status_lock:
+            self._write_status_now()
+
+    def _write_status_now(self):
         import json as _json
         import re as _re
         from config import PROJECT_DIR
@@ -675,17 +765,16 @@ class TrayApp:
         return _with_mic_badge(img) if self._mic_muted() else img
 
     def _mic_decorated_title(self, tooltip: str) -> str:
-        if not self._mic_muted():
-            return tooltip
-        s = _STR.get(get_ui_language(), _STR['en'])
-        return f"{tooltip} · {s['mic_tip_muted']}"
-
-    def _mic_menu_label(self) -> str:
+        """El tooltip dice que micro graba (el menu solo dice si esta silenciado)
+        y, si lo esta, eso va antes del nombre: Windows corta el tooltip y no
+        puede llevarse el aviso."""
         st = getattr(self, '_mic_state', None)
         if st is None:
-            return ''
+            return tooltip
         s = _STR.get(get_ui_language(), _STR['en'])
-        return (s['mic_menu_muted'] if st.muted else s['mic_menu_active']).format(name=st.name)
+        mic = f"{s['mic_tip_muted']} · {st.name}" if st.muted else st.name
+        title = f"{tooltip} · {mic}"
+        return title if len(title) <= _TIP_MAX else title[:_TIP_MAX - 1] + '…'
 
     def _refresh_icon(self):
         img, tooltip = getattr(self, '_icon_base', (_ICON_IDLE, 'Noted'))
@@ -1063,6 +1152,7 @@ class TrayApp:
             except Exception as e:
                 log.error(f"Pipeline error: {e}", exc_info=True)
                 self.set_processing('')
+                self._current_job = {}
             finally:
                 self._release_whisper()
 
@@ -1169,14 +1259,17 @@ class TrayApp:
             result = transcribe(wav_path, on_progress=on_progress, on_segment=on_seg,
                                 should_cancel=lambda: self._is_cancelled(wav_path.stem),
                                 resume_from=partial_path, should_pause=self._pipeline_should_pause)
-            if partial_path.exists():
-                partial_path.unlink()
-
             if not result:
+                # El .partial se conserva: es lo unico que queda de lo transcrito
+                # (se borraba antes de mirar el resultado y un fallo lo perdia todo).
                 log.error(f"Transcripción fallida para {wav_path.name}")
                 self._notify('Noted ⚠', s['transcription_failed'])
                 self.set_processing('')
+                self._current_job = {}
                 return
+
+            if partial_path.exists():
+                partial_path.unlink()
 
             transcript_text, detected_language = result
             lang_path.write_text(detected_language)
@@ -1203,12 +1296,66 @@ class TrayApp:
                 self._move_to_processed(wav_path, transcript_path)
                 self._discard_live_files(wav_path)
                 self.set_processing('')
+                self._current_job = {}
                 return
 
             transcript_path.write_text(transcript_text, encoding='utf-8')
 
+        transcript_text = self._merge_notes(wav_path, transcript_path, transcript_text)
+        transcript_text = self._merge_screenshots(wav_path, transcript_path, transcript_text)
         self._discard_live_files(wav_path)
         self._register_part(wav_path, transcript_text, detected_language)
+
+    def _context_path(self, wav_path: Path) -> Path:
+        """<stem>.context junto al WAV o, si ya se movio, en processed/."""
+        here = wav_path.with_suffix('.context')
+        if here.exists():
+            return here
+        return RECORDINGS_DIR / 'processed' / here.name
+
+    def _merge_notes(self, wav_path: Path, transcript_path: Path, text: str) -> str:
+        """Las notas de la grabacion entran en su transcript, cada una en su minuto
+        (meeting_notes). Asi las usan las minutas, el boton del panel y "Preguntar",
+        tambien con las minutas a mano. El .context lo consume el cierre, como antes."""
+        import meeting_notes
+        from transcriber import ME_NAME
+        notes = meeting_notes.read_notes(self._context_path(wav_path))
+        if not notes:
+            return text
+        s = _STR.get(get_ui_language(), _STR['en'])
+        label = s['ctx_note_label'].format(name=ME_NAME) if ME_NAME else s['ctx_note_label_anon']
+        merged = meeting_notes.merge(text, notes, label)
+        if merged == text:
+            return text
+        try:
+            transcript_path.write_text(merged, encoding='utf-8')
+        except OSError as e:
+            log.warning(f"Notas no añadidas al transcript de {wav_path.name}: {e}")
+            return text
+        log.info(f"Notas añadidas al transcript de {wav_path.name}: {len(notes)}")
+        return merged
+
+    def _merge_screenshots(self, wav_path: Path, transcript_path: Path, text: str) -> str:
+        """Cada captura de la grabacion entra en su transcript como una nota: una
+        linea en su minuto con el nombre del archivo, que la app abre al pulsarlo.
+        Al cerrar la reunion, screen_capture.relink le pone el nombre que tiene ya
+        junto a las minutas."""
+        import meeting_notes
+        import screen_capture
+        shots = screen_capture.transcript_items(wav_path)
+        if not shots:
+            return text
+        s = _STR.get(get_ui_language(), _STR['en'])
+        merged = meeting_notes.merge(text, shots, s['cap_line_label'])
+        if merged == text:
+            return text
+        try:
+            transcript_path.write_text(merged, encoding='utf-8')
+        except OSError as e:
+            log.warning(f"Capturas no añadidas al transcript de {wav_path.name}: {e}")
+            return text
+        log.info(f"Capturas añadidas al transcript de {wav_path.name}: {len(shots)}")
+        return merged
 
     def _use_live_transcript(self, wav_path: Path, transcript_path: Path, lang_path: Path):
         """Cierra el transcript con lo hecho durante la reunion y lo deja donde
@@ -1388,6 +1535,17 @@ class TrayApp:
                 return title
         return None
 
+    @staticmethod
+    def _is_imported(wav_path: Path) -> bool:
+        """Audio que entro por inbox/ (importado desde el panel o soltado a mano): no
+        lo grabo Noted, asi que ninguna cita de Outlook es la suya. La marca la pone
+        InboxWatcher y se queda junto al WAV, tambien en processed/ (un reintento de
+        minutas la sigue necesitando)."""
+        for folder in dict.fromkeys((wav_path.parent, RECORDINGS_DIR, RECORDINGS_DIR / 'processed')):
+            if (folder / f'{wav_path.stem}.imported').exists():
+                return True
+        return False
+
     def _fallback_title(self, parts: list, s: dict, use_outlook: bool = False) -> str:
         """El titulo de una reunion sin el de Claude, siempre uno que la distinga:
         el nombre de Teams de cualquiera de sus grabaciones (el del fichero o su
@@ -1439,6 +1597,24 @@ class TrayApp:
                     except Exception: pass
                     sess['timer'] = None
                 log.info("Reunión marcada para continuar (esperando la reconexión)")
+
+    def cancel_continuation(self):
+        """Deshace request_continuation cuando la grabacion de reconexion no llego a
+        existir (start fallo) o se descarto. Sin esto la sesion se quedaba
+        'esperando' para siempre: sin minutas hasta reiniciar, la siguiente
+        grabacion se unia a ella y _pipeline_idle() nunca era True. Si ya estaban
+        todas las partes transcritas, el cierre se reprograma como siempre; si
+        falta alguna, _register_part lo hara al terminar. No hace nada si la
+        sesion no esta esperando."""
+        with self._session_lock:
+            sess = self._session
+            if not sess or sess.get('finalized') or not sess.get('awaiting'):
+                return
+            sess['awaiting'] = False
+            sess['last_at'] = time.time()
+            log.info("Continuación cancelada: la sesión vuelve a cerrarse sola")
+            if all(v is not None for v in sess['transcripts'].values()):
+                self._schedule_finalize(sess)
 
     def finalize_pending_now(self):
         with self._session_lock:
@@ -1538,13 +1714,17 @@ class TrayApp:
                 except Exception:
                     pass
 
+        # Se consume: si se quedara, se colaria en otra reunion con el mismo nombre.
+        # Las notas ya van en el transcript (_merge_notes); como contexto aparte solo
+        # va lo que no este en el, para no repetirlo.
         extra_context = None
-        context_path = wav_path.with_suffix('.context')
-        if not context_path.exists():
-            context_path = RECORDINGS_DIR / 'processed' / wav_path.with_suffix('.context').name
+        context_path = self._context_path(wav_path)
         if context_path.exists():
             try:
-                extra_context = context_path.read_text(encoding='utf-8').strip() or None
+                import meeting_notes
+                raw = context_path.read_text(encoding='utf-8').strip()
+                if raw and not meeting_notes.all_in(transcript_text, meeting_notes.read_notes(context_path)):
+                    extra_context = raw
                 context_path.unlink()
             except Exception:
                 pass
@@ -1553,6 +1733,10 @@ class TrayApp:
         # completas: con minutas breves no se pagan (recorrer documentos, Outlook).
         _proj, _ctx_dir = None, None
         participants = []
+        # Un audio importado no lo grabo Noted: ni invitados ni asunto de Outlook.
+        imported = any(self._is_imported(p) for p in parts)
+        if imported:
+            log.info("Audio importado: no se busca la reunion en Outlook")
         if minutes_mode == 'full':
             try:
                 from project_context import prepare_context
@@ -1568,7 +1752,7 @@ class TrayApp:
             try:
                 from outlook_sender import find_meeting_participants
                 _pm = re.match(r'(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})', wav_path.stem)
-                if _pm:
+                if _pm and not imported:
                     from datetime import datetime as _dt
                     _rec_time = _dt(int(_pm.group(1)), int(_pm.group(2)), int(_pm.group(3)),
                                     int(_pm.group(4)), int(_pm.group(5)))
@@ -1614,7 +1798,7 @@ class TrayApp:
                     self._notify('Noted ⚠', s[{'no_session': 'minutes_pending_session',
                                                'missing': 'minutes_pending_missing'}.get(reason, 'minutes_pending')])
                 raw = self._brief_minutes(transcript_text, wav_path, 'pending', detected_language, s,
-                                          title=user_title or self._fallback_title(parts, s, use_outlook=True),
+                                          title=user_title or self._fallback_title(parts, s, use_outlook=not imported),
                                           reason=reason)
                 minutes_mode = 'off'
         else:
@@ -1669,23 +1853,29 @@ class TrayApp:
         # elegir el contexto que se pasa al LLM. El proyecto definitivo lo decide
         # enrich_and_save más abajo, y el archivado ocurre en su callback.
 
-        try:
-            transcript_copy = minutes_path.with_name(minutes_path.stem + '_transcript.txt')
-            transcript_copy.write_text(transcript_text, encoding='utf-8')
-        except Exception as e:
-            log.warning(f"No se pudo copiar transcript a minutes: {e}")
-
         # Las capturas, junto a las minutas y con su nombre: asi las enlaza a la
-        # reunion quien lee minutes/ (screen_capture, test_consumer_contract).
+        # reunion quien lee minutes/ (screen_capture, test_consumer_contract). Antes
+        # de copiar el transcript: sus lineas de captura pasan a ese nombre, tambien
+        # en la copia que se exporta al proyecto.
         try:
             import screen_capture
             filed = screen_capture.file_for_minutes(parts, minutes_path)
             if filed:
                 log.info(f"Capturas de {minutes_path.stem}: {len(filed)}")
+            transcript_text = screen_capture.relink(transcript_text, minutes_path)
         except Exception as e:
             log.warning(f"No se pudieron mover las capturas a minutes: {e}")
 
-        self._move_to_processed(wav_path, transcript_path)
+        # La copia es atomica (_write_text_atomic: tmp + replace con reintento) y, si falla
+        # (disco lleno, antivirus), el transcript original NO se borra: es el unico
+        # texto de la reunion y _retry_pending_minutes lo busca tambien ahi.
+        transcript_copy = minutes_path.with_name(minutes_path.stem + '_transcript.txt')
+        if _write_text_atomic(transcript_copy, transcript_text):
+            self._move_to_processed(wav_path, transcript_path)
+        else:
+            log.warning(f"No se pudo copiar el transcript a minutes: se conserva "
+                        f"{transcript_path.name} en recordings/")
+            self._move_to_processed(wav_path, transcript_path, keep_transcript=True)
         for extra in parts[1:]:
             try:
                 extra.with_suffix('.title').unlink(missing_ok=True)
@@ -1765,18 +1955,6 @@ class TrayApp:
             save_without_actions(minutes_path, PROJECT_DIR.parent, on_done=on_done,
                                  extra_text=transcript_text[:4000] if minutes_mode != 'full' else None)
 
-        def _brain_update():
-            try:
-                from brain_synthesizer import update_brain_wiki
-                if _proj and _proj.get('id'):
-                    update_brain_wiki(_proj['id'], _proj.get('name', _proj['id']),
-                                      minutes_path, detected_language)
-                    log.info(f"Brain actualizado: {_proj['name']}")
-            except Exception as e:
-                log.warning(f"Brain synthesis no crítico: {e}")
-
-        threading.Thread(target=_brain_update, daemon=True, name='BrainDream').start()
-
     def _suggest_glossary_terms(self, transcript: str, minutes_text: str,
                                 participants: list, stem: str) -> None:
         """Deja como sugerencias pendientes las correcciones de nombres y siglas
@@ -1816,7 +1994,9 @@ class TrayApp:
         return brief_minutes(title, 'summary' if summary else 'off', summary,
                              'en' if language == 'en' else 'es')
 
-    def _move_to_processed(self, wav_path: Path, transcript_path: Path):
+    def _move_to_processed(self, wav_path: Path, transcript_path: Path, keep_transcript: bool = False):
+        """keep_transcript: la copia a minutes/ fallo, el transcript es el unico
+        texto de la reunion y se queda (con su .lang) donde esta."""
         dest = RECORDINGS_DIR / 'processed'
         dest.mkdir(exist_ok=True)
         if wav_path.exists():
@@ -1824,11 +2004,19 @@ class TrayApp:
                 shutil.move(str(wav_path), str(dest / wav_path.name))
             except Exception as e:
                 log.warning(f"No se pudo mover {wav_path.name}: {e}")
-        if transcript_path.exists():
+        if transcript_path.exists() and not keep_transcript:
             try:
                 transcript_path.unlink()
             except Exception as e:
                 log.warning(f"No se pudo eliminar {transcript_path.name}: {e}")
+        # El idioma (<stem>_transcript.lang) lo necesita un reintento de minutas:
+        # sin el, las minutas salen con cabeceras en ingles. Se mueve, como .imported.
+        lang_file = transcript_path.with_suffix('.lang')
+        if lang_file.exists() and not keep_transcript:
+            try:
+                shutil.move(str(lang_file), str(dest / lang_file.name))
+            except Exception as e:
+                log.warning(f"No se pudo mover el idioma de {wav_path.name}: {e}")
         for suffix in ('.lang', '.partial', '.context', '.live', '.title'):
             aux = wav_path.with_suffix(suffix)
             if aux.exists():
@@ -1836,6 +2024,12 @@ class TrayApp:
                     aux.unlink()
                 except Exception:
                     pass
+        marker = wav_path.with_suffix('.imported')
+        if marker.exists():
+            try:
+                shutil.move(str(marker), str(dest / marker.name))
+            except Exception as e:
+                log.warning(f"No se pudo mover la marca de audio importado de {wav_path.name}: {e}")
 
     def _pending_minutes_of(self, stem: str) -> Path | None:
         """Las minutas 'pending' de esta grabacion, si las hay (ver brief_minutes)."""
@@ -1875,6 +2069,37 @@ class TrayApp:
             except Exception as e:
                 log.warning(f"Reintento de minutas pendientes: {e}", exc_info=True)
             time.sleep(RETRY_PENDING_EVERY_S)
+
+    def _login_expiry_loop(self):
+        time.sleep(LOGIN_CHECK_FIRST_S)
+        while True:
+            try:
+                self._check_claude_login()
+            except Exception as e:
+                log.warning(f"Aviso de caducidad de la sesion de Claude: {e}", exc_info=True)
+            time.sleep(LOGIN_CHECK_EVERY_S)
+
+    def _check_claude_login(self, now: float | None = None):
+        """Avisa de que la sesion de Claude caduca pronto (es un aviso, no un error).
+        Sin sesion las minutas quedan pendientes (ver _retry_pending_minutes); esto
+        avisa antes, mientras volver a entrar es solo `claude auth login`."""
+        from minutes_generator import claude_login_expiry
+        expiry = claude_login_expiry()
+        if expiry is None:
+            return
+        now = time.time() if now is None else now
+        left_s = expiry.timestamp() - now
+        if left_s <= 0 or left_s > LOGIN_WARN_DAYS * 86400:
+            return
+        if now - getattr(self, '_login_warned_at', 0.0) < LOGIN_WARN_EVERY_S:
+            return
+        self._login_warned_at = now
+        s = _STR.get(get_ui_language(), _STR['en'])
+        hours = max(1, int(left_s // 3600))
+        when = (s['login_when_days'].format(n=-(-hours // 24)) if hours >= 24
+                else s['login_when_hours'].format(n=hours))
+        log.warning(f"La sesion de Claude caduca el {expiry.astimezone():%d/%m/%Y %H:%M} ({when})")
+        self._notify('Noted ⚠', s['login_expiring'].format(when=when))
 
     def _pipeline_idle(self) -> bool:
         with self._session_lock:
@@ -1924,6 +2149,11 @@ class TrayApp:
                 text = md.with_name(md.stem + '_transcript.txt').read_text(encoding='utf-8')
             except OSError as e:
                 text, why = '', e
+                # La copia a minutes/ pudo fallar al cerrar: el original se quedo.
+                try:
+                    text = get_transcript_path(RECORDINGS_DIR / f'{stem}.wav').read_text(encoding='utf-8')
+                except OSError:
+                    pass
             else:
                 why = 'el transcript está vacío'
             if not text.strip():
@@ -1932,10 +2162,13 @@ class TrayApp:
                 continue
             # El WAV puede estar en processed/ o ya borrado: no se vuelve a leer.
             wav = RECORDINGS_DIR / f'{stem}.wav'
-            try:
-                lang = get_transcript_path(wav).with_suffix('.lang').read_text().strip() or 'auto'
-            except OSError:
-                lang = 'auto'
+            lang = 'auto'
+            for folder in (RECORDINGS_DIR, RECORDINGS_DIR / 'processed'):
+                try:
+                    lang = (folder / get_transcript_path(wav).with_suffix('.lang').name).read_text().strip() or 'auto'
+                    break
+                except OSError:
+                    continue
             log.info(f"Minutas pendientes de {md.name}: se reintentan "
                      f"(intento {self._pending_retries[stem]} de {RETRY_PENDING_MAX})")
             self._finalize_session({'base_wav': wav, 'parts': [wav], 'transcripts': {stem: text},
@@ -1975,12 +2208,17 @@ class TrayApp:
                 self._pipeline_queue.put(wav)
         self._refresh_disk_reserve()
 
-    def _toggle_recording(self):
+    # 'Grabar ahora' y 'Parar' son dos opciones y cada una hace solo lo suyo: el
+    # menu se pinta antes del clic, y si entretanto la grabacion empezo o paro, una
+    # opcion que alterna haria lo contrario de lo que se leia.
+    def _record_now(self):
+        if not self._recorder.is_recording:
+            self._start_manual('background')
+
+    def _stop_recording(self):
         if self._recorder.is_recording:
             self._recorder.stop()
             self.set_recording(False)
-        else:
-            self._start_manual('background')
 
     def _record_now_live(self):
         """'Grabar ahora (en vivo)': como 'Grabar ahora', pero con el transcript ya.
@@ -2013,6 +2251,32 @@ class TrayApp:
         if stem:
             return stem
         return self._pipeline_queued[0] if self._pipeline_queued else ''
+
+    def _confirm_cancel(self):
+        """'Descartar…' pregunta antes: mientras se graba borra el audio sin vuelta
+        atras, y esta a un clic de opciones que se pulsan varias veces por llamada."""
+        if self._recorder.is_recording:
+            target, key = self._recording_path, 'confirm_discard_rec'
+        else:
+            target, key = self._active_job_stem(), 'confirm_discard_job'
+        if not target:
+            return
+        threading.Thread(target=lambda: self._discard_if_confirmed(target, key),
+                         daemon=True, name='ConfirmDiscard').start()
+
+    def _discard_if_confirmed(self, target, key: str) -> bool:
+        """Se descarta lo que habia al pulsar, no lo que haya al confirmar: si
+        entretanto la grabacion paro o empezo otra, no se toca nada."""
+        s = _STR.get(get_ui_language(), _STR['en'])
+        if not _ask_yes_no('Noted', s[key]):
+            return False
+        now = self._recording_path if self._recorder.is_recording else self._active_job_stem()
+        if now != target:
+            log.info(f"Descarte no aplicado: {target} ya no es lo que se graba o procesa")
+            self._notify('Noted', s['discard_changed'])
+            return False
+        self._cancel_recording()
+        return True
 
     def _cancel_recording(self):
         # Mientras graba, se descarta el audio sin guardar. Una vez parada, lo
@@ -2048,6 +2312,9 @@ class TrayApp:
                 except Exception as e:
                     log.warning(f"No se pudo limpiar la transcripcion en vivo descartada: {e}")
             self.set_recording(False)
+            # Si era la grabacion de una reconexion, la sesion anterior esperaba
+            # esta parte (awaiting): no va a llegar. No hace nada si no esperaba.
+            self.cancel_continuation()
             return
         stem = self._active_job_stem()
         if stem:
@@ -2079,9 +2346,9 @@ class TrayApp:
             self._notify('Noted ⚠', s['cap_no_window'])
             return None
         try:
-            img = screen_capture.capture(hwnd)
+            shot = screen_capture.capture(hwnd)
             seconds = time.time() - started if started else 0
-            png = screen_capture.save(img, rec_path, seconds, name)
+            png = screen_capture.save(shot.image, rec_path, seconds, shot.title or name, shot.method)
         except screen_capture.CaptureError as e:
             log.info(f"Captura de {rec_path.name} no guardada: {e.reason}")
             self._notify('Noted ⚠', s[f'cap_{e.reason}'])
@@ -2090,23 +2357,43 @@ class TrayApp:
             log.warning(f"Captura de {rec_path.name} fallida: {e}")
             self._notify('Noted ⚠', s['cap_failed'])
             return None
-        log.info(f"Captura guardada: {png.name}")
+        log.info(f"Captura guardada: {png.name} ({shot.method}, ventana «{shot.title}»)")
         self._notify('Noted', s['cap_saved'].format(time=screen_capture.stamp(seconds).replace('-', ':')))
         return png
 
     def _add_context(self):
-        rec_path = self._recording_path
+        rec_path, started = self._recording_path, self._recording_start
         if not rec_path:
             return
-        threading.Thread(target=lambda: self._show_context_dialog(rec_path), daemon=True).start()
+        threading.Thread(target=lambda: self._show_context_dialog(rec_path, started),
+                         daemon=True).start()
 
-    def _show_context_dialog(self, rec_path: Path):
+    def _save_note(self, rec_path: Path, started: float | None, text: str) -> str | None:
+        """Añade la nota a <stem>.context con el minuto de la grabacion y avisa: sin
+        aviso, el usuario no sabia si se habia guardado (meeting_notes)."""
+        import meeting_notes
+        s = _STR.get(get_ui_language(), _STR['en'])
+        try:
+            stamp = meeting_notes.add_note(rec_path.with_suffix('.context'),
+                                           time.time() - started if started else 0, text)
+        except OSError as e:
+            log.warning(f"No se pudo guardar la nota de {rec_path.name}: {e}")
+            self._notify('Noted ⚠', s['ctx_save_failed'])
+            return None
+        if stamp:
+            log.info(f"Nota guardada para {rec_path.name} en {stamp}")
+            self._notify('Noted', s['ctx_saved'].format(time=stamp.strip('[]')))
+        return stamp
+
+    def _show_context_dialog(self, rec_path: Path, started: float | None = None):
         import tkinter as tk
         from tk_thread import get_root, run_in_tk
 
         BG = '#1e1e2e'; CARD = '#313244'; FG = '#cdd6f4'; MUTED = '#a6adc8'
         BORDER = '#585b70'; BTN = '#89b4fa'
         s = _STR.get(get_ui_language(), _STR['en'])
+        elapsed = int(time.time() - started) if started else 0
+        now = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
 
         def _create():
             root = get_root()
@@ -2125,7 +2412,7 @@ class TrayApp:
 
             tk.Label(frame, text=s['ctx_title'],
                      font=('Segoe UI', 10, 'bold'), fg=FG, bg=BG).pack(anchor='w')
-            tk.Label(frame, text=s['ctx_subtitle'],
+            tk.Label(frame, text=s['ctx_subtitle'].format(time=now),
                      font=('Segoe UI', 8), fg=MUTED, bg=BG).pack(anchor='w', pady=(2, 6))
 
             entry = tk.Entry(frame, font=('Segoe UI', 9), bg=CARD, fg=FG,
@@ -2134,14 +2421,10 @@ class TrayApp:
             entry.focus_set()
 
             def save():
-                ctx = entry.get().strip()
-                if ctx:
-                    try:
-                        rec_path.with_suffix('.context').write_text(ctx, encoding='utf-8')
-                        log.info(f"Contexto guardado para {rec_path.name}")
-                    except Exception as e:
-                        log.warning(f"No se pudo guardar contexto: {e}")
+                text = entry.get()
                 top.destroy()
+                threading.Thread(target=lambda: self._save_note(rec_path, started, text),
+                                 daemon=True).start()
 
             entry.bind('<Return>', lambda _: save())
             entry.bind('<Escape>', lambda _: top.destroy())

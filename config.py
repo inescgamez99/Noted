@@ -13,7 +13,7 @@ _settings: dict = {}
 _settings_path = PROJECT_DIR / 'settings.json'
 if _settings_path.exists():
     try:
-        _settings = _json.loads(_settings_path.read_text(encoding='utf-8'))
+        _settings = _json.loads(_settings_path.read_text(encoding='utf-8-sig'))
     except Exception:
         pass
 
@@ -22,7 +22,6 @@ RECORDINGS_DIR = BASE_OUTPUT_DIR / 'recordings'
 MINUTES_DIR    = BASE_OUTPUT_DIR / 'minutes'
 INBOX_DIR      = BASE_OUTPUT_DIR / 'inbox'
 
-ANTHROPIC_API_KEY = os.getenv('ANTHROPIC_API_KEY', '')
 OPENAI_API_KEY    = os.getenv('OPENAI_API_KEY', '')
 
 SAMPLE_RATE = 16000
@@ -32,9 +31,6 @@ WHISPER_MODEL    = _settings.get('whisper_model') or os.getenv('WHISPER_MODEL', 
 WHISPER_LANGUAGE = os.getenv('WHISPER_LANGUAGE', '') or None
 
 ME_NAME = _settings.get('user_name', '').strip()
-
-CLAUDE_MODEL      = _settings.get('claude_model') or os.getenv('CLAUDE_MODEL', 'claude-sonnet-4-6')
-CLAUDE_MAX_TOKENS = 8192
 
 def _find_claude_bin() -> str | None:
     import re as _re
@@ -86,8 +82,6 @@ def get_claude_bin() -> str | None:
     return _find_claude_bin()
 
 
-CLAUDE_BIN: str | None = _find_claude_bin()
-
 TEAMS_CHAT_MESSAGE = _settings.get('teams_chat_message', '')
 
 MINUTES_RETENTION_DAYS = int(_settings.get('minutes_retention_days') or os.getenv('MINUTES_RETENTION_DAYS', 90))
@@ -127,9 +121,32 @@ def minutes_mode() -> str:
     return mode if mode in MINUTES_MODES else 'full'
 
 
+MEETING_LANGUAGES = ('es', 'en', 'ca', 'fr', 'de')
+
+
+def meeting_languages() -> tuple:
+    """Idiomas en los que se tienen reuniones: el transcript solo puede salir en uno de
+    ellos. Whisper conoce 99 y con audio dudoso declara cualquiera (el 18/11/2026 una
+    reunion salio como 'jw', javanes). settings.json ("meeting_languages": ["es", "en"])
+    lo cambia; un valor que no sea una lista de codigos usa el de siempre."""
+    raw = read_settings().get('meeting_languages')
+    if isinstance(raw, list):
+        langs = tuple(dict.fromkeys(x.strip().lower() for x in raw if isinstance(x, str) and x.strip()))
+        if langs:
+            return langs
+    return MEETING_LANGUAGES
+
+
 def actions_enabled() -> bool:
     """Extraer y enriquecer acciones. Solo un False explicito las apaga."""
     return read_settings().get('actions_enabled', True) is not False
+
+
+def whisper_threads() -> int | None:
+    """Hilos de la transcripcion del final, si settings.json los fija ("whisper_threads": 6).
+    None si no, o si el valor no es un entero positivo: entonces decide transcriber."""
+    value = read_settings().get('whisper_threads')
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 def clean_env() -> dict:
