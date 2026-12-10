@@ -336,6 +336,7 @@ const T = {
     export_needs_folder: 'Selecciona una carpeta de proyecto (con "Editar") para poder guardar copias.',
     export_html: 'Notas en HTML',
     export_email: 'Notas en formato email',
+    export_md: 'Notas en Markdown (.md)',
     export_pdf: 'Notas en PDF',
     export_transcript: 'Transcripción',
     whisper_tiny:   'tiny — Muy rápido, menor precisión',
@@ -783,6 +784,7 @@ const T = {
     export_needs_folder: 'Select a project folder (via "Edit") to enable saving copies.',
     export_html: 'HTML notes',
     export_email: 'Email-format notes',
+    export_md: 'Markdown notes (.md)',
     export_pdf: 'PDF notes',
     export_transcript: 'Transcript',
     whisper_tiny:   'tiny — Very fast, lower accuracy',
@@ -1233,6 +1235,7 @@ const T = {
     export_needs_folder: 'Selecciona una carpeta de projecte (amb "Editar") per poder desar còpies.',
     export_html: 'Notes en HTML',
     export_email: 'Notes en format correu',
+    export_md: 'Notes en Markdown (.md)',
     export_pdf: 'Notes en PDF',
     export_transcript: 'Transcripció',
     whisper_tiny:   'tiny — Molt ràpid, menor precisió',
@@ -4430,7 +4433,12 @@ async function loadProjectsSettings(editingId = null) {
 
     const fieldsDisabled = isEditing ? '' : 'disabled';
     const canEditExport = isEditing && hasFolder;
-    const boxChecked = f => (hasFolder && p['export_save_' + f] !== false) ? 'checked' : '';
+    // Mismos defaults que project_exporter: Markdown y PDF solo si se activaron.
+    const offByDefault = ['md', 'pdf'];
+    const boxChecked = f => {
+      const v = p['export_save_' + f];
+      return (hasFolder && (offByDefault.includes(f) ? v === true : v !== false)) ? 'checked' : '';
+    };
 
     return `
     <div class="project-settings-item${isExpanded ? ' expanded' : ''}" data-proj-id="${pid}" style="border-left-color:${color}">
@@ -4470,6 +4478,10 @@ async function loadProjectsSettings(editingId = null) {
             <label class="proj-export-check${canEditExport ? '' : ' disabled'}">
               <input type="checkbox" data-export-field="email" ${boxChecked('email')} ${canEditExport ? '' : 'disabled'}>
               <span data-i18n="export_email">${t('export_email')}</span>
+            </label>
+            <label class="proj-export-check${canEditExport ? '' : ' disabled'}">
+              <input type="checkbox" data-export-field="md" ${boxChecked('md')} ${canEditExport ? '' : 'disabled'}>
+              <span data-i18n="export_md">${t('export_md')}</span>
             </label>
             <label class="proj-export-check${canEditExport ? '' : ' disabled'}">
               <input type="checkbox" data-export-field="transcript" ${boxChecked('transcript')} ${canEditExport ? '' : 'disabled'}>
@@ -4531,6 +4543,7 @@ async function saveEditProject(pid) {
       const get = f => card.querySelector(`[data-export-field="${f}"]`);
       if (get('html'))       proj.export_save_html       = get('html').checked;
       if (get('email'))      proj.export_save_email      = get('email').checked;
+      if (get('md'))         proj.export_save_md         = get('md').checked;
       if (get('transcript')) proj.export_save_transcript = get('transcript').checked;
       if (get('pdf'))        proj.export_save_pdf        = get('pdf').checked;
     }

@@ -4,6 +4,8 @@ Estructura creada en la carpeta del proyecto:
   Transcripts/  → {slug}_transcript.txt
   Notas/        → {slug}.html  (copia del HTML completo)
   Email/        → {slug}_email.html  (versión limpia apta para email)
+  Markdown/     → {slug}.md  (las minutas sin los bloques ~~~ para Claude)
+  PDF/          → {slug}.pdf
 """
 
 import json
@@ -51,6 +53,16 @@ def get_meeting_project(minutes_path: Path) -> dict | None:
     return None
 
 
+def project_folder(project: dict) -> str:
+    """La carpeta de exportación del proyecto. La UI la guarda en 'output_dir';
+    'directory' es el nombre antiguo y solo se mira si no hay 'output_dir'."""
+    return (project.get('output_dir') or project.get('directory') or '').strip()
+
+
+# Bloques de acciones para Claude Code (~~~instruction-for-claude, ~~~code_change...)
+_ACTION_BLOCK_RE = re.compile(r'~~~[\w-]+\n.*?~~~', re.DOTALL)
+
+
 # ── Exportación principal ──────────────────────────────────────────────────────
 
 def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = None) -> bool:
@@ -63,7 +75,7 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
     if not project:
         return False
 
-    proj_dir_str = (project.get('directory') or '').strip()
+    proj_dir_str = project_folder(project)
     if not proj_dir_str:
         return False
 
@@ -73,10 +85,11 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
         return False
 
     # Preferencias de exportación POR PROYECTO (guardadas en projects.json).
-    # Por defecto todo activado si el proyecto no las tiene definidas.
+    # Si el proyecto no las tiene definidas: transcript, HTML y email sí; Markdown y PDF no.
     save_transcript = project.get('export_save_transcript', True)
     save_html       = project.get('export_save_html', True)
     save_email      = project.get('export_save_email', True)
+    save_md         = project.get('export_save_md', False)
     save_pdf        = project.get('export_save_pdf', False)
 
     from config import ME_NAME
@@ -126,7 +139,18 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
         except Exception as e:
             log.warning(f"project_exporter: email HTML: {e}")
 
-    # 4 – PDF (generado desde el HTML via Edge headless)
+    # 4 – Markdown (lo más ligero de leer; sin los bloques ~~~ para Claude, como el email)
+    if save_md:
+        md_dir = proj_dir / 'Markdown'
+        md_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            md_text = _ACTION_BLOCK_RE.sub('', minutes_path.read_text(encoding='utf-8'))
+            md_text = re.sub(r'\n{3,}', '\n\n', md_text).strip() + '\n'
+            (md_dir / f"{slug}.md").write_text(md_text, encoding='utf-8')
+        except Exception as e:
+            log.warning(f"project_exporter: Markdown: {e}")
+
+    # 5 – PDF (generado desde el HTML via Edge headless)
     if save_pdf:
         pdf_dir = proj_dir / 'PDF'
         pdf_dir.mkdir(parents=True, exist_ok=True)
@@ -206,7 +230,7 @@ def _build_project_email_html(minutes_path: Path) -> str:
         md_text = '\n'.join(md_text.splitlines()[1:]).lstrip()
 
     # Quitar bloques de acciones Claude (~~~...~~~)
-    md_text = re.sub(r'~~~[\w-]+\n.*?~~~', '', md_text, flags=re.DOTALL)
+    md_text = _ACTION_BLOCK_RE.sub('', md_text)
 
     # Extraer fecha del stem (YYYYMMDD_HHMM)
     date_str = ''
