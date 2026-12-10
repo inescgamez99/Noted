@@ -101,6 +101,26 @@ def test_si_la_carpeta_no_existe_no_se_crea(reunion, tr_dirs):
     assert not inexistente.exists()
 
 
+def test_exporta_a_la_carpeta_que_guarda_la_ui(reunion):
+    """La UI guarda la carpeta en 'output_dir', no en 'directory': hasta el
+    10/12/2026 el exportador solo miraba 'directory' y nunca exportaba nada."""
+    reunion['configurar'](directory=None, output_dir=str(reunion['destino']))
+
+    assert pe.export_to_project_folder(reunion['md']) is True
+    assert (reunion['destino'] / 'Transcripts' / f'{STEM}_transcript.txt').exists()
+
+
+def test_output_dir_gana_a_directory(reunion, tr_dirs):
+    viejo = tr_dirs / 'carpeta_vieja'
+    viejo.mkdir()
+    reunion['configurar'](directory=str(viejo), output_dir=str(reunion['destino']))
+
+    pe.export_to_project_folder(reunion['md'])
+
+    assert (reunion['destino'] / 'Transcripts').exists()
+    assert not (viejo / 'Transcripts').exists()
+
+
 def test_exporta_las_tres_carpetas_por_defecto(reunion):
     """Los defaults son True para transcript, html y email; False para el PDF."""
     reunion['configurar']()
@@ -148,6 +168,29 @@ def test_el_pdf_esta_desactivado_por_defecto(reunion):
     reunion['configurar']()
     pe.export_to_project_folder(reunion['md'])
     assert not list(reunion['destino'].rglob('*.pdf'))
+
+
+def test_el_markdown_esta_desactivado_por_defecto(reunion):
+    """Un proyecto ya configurado no empieza a recibir una carpeta nueva sin pedirla."""
+    reunion['configurar']()
+    pe.export_to_project_folder(reunion['md'])
+    assert not (reunion['destino'] / 'Markdown').exists()
+
+
+def test_el_markdown_lleva_las_minutas_sin_los_bloques_para_claude(reunion):
+    reunion['md'].write_text(
+        'TITULO: Comite\n\n## Resumen\n\nTexto.\n\n'
+        '~~~instruction-for-claude\nactualizar el deck interno\n~~~\n\n## Cierre\n',
+        encoding='utf-8')
+    reunion['configurar'](export_save_md=True)
+
+    pe.export_to_project_folder(reunion['md'])
+
+    md = (reunion['destino'] / 'Markdown' / f'{STEM}.md').read_text(encoding='utf-8')
+    assert md.startswith('TITULO: Comite')
+    assert '## Resumen' in md and '## Cierre' in md
+    assert 'actualizar el deck interno' not in md
+    assert '~~~' not in md
 
 
 def test_un_html_de_notas_ausente_no_aborta_la_exportacion(reunion):
