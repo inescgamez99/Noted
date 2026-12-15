@@ -245,6 +245,9 @@ const T = {
     proj_pdf_empty: 'Sin carpeta configurada',
     proj_pdf_browse: 'Seleccionar carpeta',
     pdf_download: 'Descargar PDF',
+    notes_md_download: 'Descargar Markdown (.md)',
+    notes_md_done: 'Notas guardadas en Markdown',
+    notes_md_error: 'Error al guardar las notas',
     semantic_layer: 'Semantic Layer',
     semantic_started: 'Generando capa semántica… puede tardar unos minutos',
     semantic_done: 'Capa semántica generada',
@@ -358,6 +361,7 @@ const T = {
     export_needs_folder: 'Selecciona una carpeta de proyecto (con "Editar") para poder guardar copias.',
     export_html: 'Notas en HTML',
     export_email: 'Notas en formato email',
+    export_md: 'Notas en Markdown (.md)',
     export_pdf: 'Notas en PDF',
     export_transcript: 'Transcripción',
     whisper_tiny:   'tiny — Muy rápido, menor precisión',
@@ -710,6 +714,9 @@ const T = {
     proj_pdf_empty: 'No folder configured',
     proj_pdf_browse: 'Select folder',
     pdf_download: 'Download PDF',
+    notes_md_download: 'Download Markdown (.md)',
+    notes_md_done: 'Notes saved as Markdown',
+    notes_md_error: 'Error saving the notes',
     semantic_layer: 'Semantic Layer',
     semantic_started: 'Generating semantic layer… this can take a few minutes',
     semantic_done: 'Semantic layer generated',
@@ -823,6 +830,7 @@ const T = {
     export_needs_folder: 'Select a project folder (via "Edit") to enable saving copies.',
     export_html: 'HTML notes',
     export_email: 'Email-format notes',
+    export_md: 'Markdown notes (.md)',
     export_pdf: 'PDF notes',
     export_transcript: 'Transcript',
     whisper_tiny:   'tiny — Very fast, lower accuracy',
@@ -1178,6 +1186,9 @@ const T = {
     proj_pdf_empty: 'Sense carpeta configurada',
     proj_pdf_browse: 'Seleccionar carpeta',
     pdf_download: 'Descarregar PDF',
+    notes_md_download: 'Descarregar Markdown (.md)',
+    notes_md_done: 'Notes desades en Markdown',
+    notes_md_error: 'Error en desar les notes',
     semantic_layer: 'Semantic Layer',
     semantic_started: 'Generant la capa semàntica… pot trigar uns minuts',
     semantic_done: 'Capa semàntica generada',
@@ -1291,6 +1302,7 @@ const T = {
     export_needs_folder: 'Selecciona una carpeta de projecte (amb "Editar") per poder desar còpies.',
     export_html: 'Notes en HTML',
     export_email: 'Notes en format correu',
+    export_md: 'Notes en Markdown (.md)',
     export_pdf: 'Notes en PDF',
     export_transcript: 'Transcripció',
     whisper_tiny:   'tiny — Molt ràpid, menor precisió',
@@ -2319,6 +2331,7 @@ async function openMeeting(path) {
               <button class="action-menu-item" id="btn-sticky"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9l7-7V5a2 2 0 0 0-2-2z"/><path d="M14 21v-6a1 1 0 0 1 1-1h6"/></svg><span>${t('sticky_add')}</span></button>
               <button class="action-menu-item" id="btn-html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><span>HTML</span></button>
               <button class="action-menu-item" id="btn-pdf"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h4"/></svg><span>${t('pdf_download')}</span></button>
+              <button class="action-menu-item" id="btn-notes-md"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 17v-4l2 2 2-2v4M15 13v4m-1.5-1.5L15 17l1.5-1.5"/></svg><span>${t('notes_md_download')}</span></button>
               <button class="action-menu-item" id="btn-semantic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span>${t('semantic_layer')}</span></button>
             </div>
           </div>
@@ -2372,6 +2385,14 @@ async function openMeeting(path) {
     if (!currentPath) return;
     const r = await pywebview.api.download_pdf(currentPath);
     if (!r.ok) alert('PDF: ' + r.error);
+  });
+  document.getElementById('btn-notes-md').addEventListener('click', async () => {
+    document.getElementById('action-menu').classList.add('hidden');
+    if (!currentPath) return;
+    let r;
+    try { r = await pywebview.api.export_notes_md(currentPath); } catch (e) { r = 'error'; }
+    if (r === 'ok') showToast(t('notes_md_done'));
+    else if (r !== 'cancelled') showToast(t('notes_md_error'));
   });
   // Semantic Layer: si ya está generada, salta a su pestaña; si no, abre el diálogo
   // para elegir documentos extra antes de generar.
@@ -4747,7 +4768,12 @@ async function loadProjectsSettings(editingId = null) {
 
     const fieldsDisabled = isEditing ? '' : 'disabled';
     const canEditExport = isEditing && hasFolder;
-    const boxChecked = f => (hasFolder && p['export_save_' + f] !== false) ? 'checked' : '';
+    // Mismos defaults que project_exporter: Markdown y PDF solo si se activaron.
+    const offByDefault = ['md', 'pdf'];
+    const boxChecked = f => {
+      const v = p['export_save_' + f];
+      return (hasFolder && (offByDefault.includes(f) ? v === true : v !== false)) ? 'checked' : '';
+    };
 
     return `
     <div class="project-settings-item${isExpanded ? ' expanded' : ''}${finished ? ' finished' : ''}" data-proj-id="${pid}" style="border-left-color:${color}">
@@ -4787,6 +4813,10 @@ async function loadProjectsSettings(editingId = null) {
             <label class="proj-export-check${canEditExport ? '' : ' disabled'}">
               <input type="checkbox" data-export-field="email" ${boxChecked('email')} ${canEditExport ? '' : 'disabled'}>
               <span data-i18n="export_email">${t('export_email')}</span>
+            </label>
+            <label class="proj-export-check${canEditExport ? '' : ' disabled'}">
+              <input type="checkbox" data-export-field="md" ${boxChecked('md')} ${canEditExport ? '' : 'disabled'}>
+              <span data-i18n="export_md">${t('export_md')}</span>
             </label>
             <label class="proj-export-check${canEditExport ? '' : ' disabled'}">
               <input type="checkbox" data-export-field="transcript" ${boxChecked('transcript')} ${canEditExport ? '' : 'disabled'}>
@@ -4848,6 +4878,7 @@ async function saveEditProject(pid) {
       const get = f => card.querySelector(`[data-export-field="${f}"]`);
       if (get('html'))       proj.export_save_html       = get('html').checked;
       if (get('email'))      proj.export_save_email      = get('email').checked;
+      if (get('md'))         proj.export_save_md         = get('md').checked;
       if (get('transcript')) proj.export_save_transcript = get('transcript').checked;
       if (get('pdf'))        proj.export_save_pdf        = get('pdf').checked;
     }

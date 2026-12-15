@@ -746,17 +746,9 @@ class AppAPI:
 
             # Strip the pending-actions table section (it lives in Gestionar acciones)
 
-            md_text = re.sub(
+            from project_exporter import PENDING_ACTIONS_RE
 
-                r'\n##\s+(Acciones\s+Pendientes|Pending\s+Actions)\b.*?(?=\n##\s|\Z)',
-
-                '',
-
-                md_text,
-
-                flags=re.IGNORECASE | re.DOTALL,
-
-            )
+            md_text = PENDING_ACTIONS_RE.sub('', md_text)
 
             try:
 
@@ -4221,41 +4213,73 @@ class AppAPI:
 
 
 
-        default_name = md_path.stem + '_transcript.txt'
-
         try:
 
-            import webview
+            dest = _ask_save_path(md_path.stem + '_transcript.md',
+                                  ['Markdown (*.md)', 'Text Files (*.txt)', 'All files (*.*)'])
 
-            wins = webview.windows
-
-            if not wins:
-
-                return 'error'
-
-            result = wins[0].create_file_dialog(
-
-                webview.SAVE_DIALOG,
-
-                save_filename=default_name,
-
-                file_types=['Text Files (*.txt)', 'All files (*.*)'],
-
-            )
-
-            if not result:
+            if dest is None:
 
                 return 'cancelled'
 
-            dest = result[0] if isinstance(result, (list, tuple)) else result
+            if dest.suffix.lower() == '.md':
 
-            Path(dest).write_text(transcript_text, encoding='utf-8')
+                from project_exporter import transcript_markdown
+
+                meta = _parse_stem(md_path.stem)
+
+                title = self._title_from_content(md_path) or meta['title']
+
+                transcript_text = transcript_markdown(
+                    transcript_text, title, f"{meta['date']} {meta['time']}".strip())
+
+            dest.write_text(transcript_text, encoding='utf-8')
 
             return 'ok'
 
         except Exception as e:
 
             log.error(f"export_transcript_file: {e}")
+
+            return 'error'
+
+
+
+    def export_notes_md(self, path: str) -> str:
+
+        """Guarda las notas en Markdown, como se ven en la pestaña Notas (sin la
+        sección de acciones pendientes). Devuelve 'ok', 'cancelled',
+        'no_notes' o 'error'."""
+
+        md_path = Path(path)
+
+        try:
+
+            md_text = md_path.read_text(encoding='utf-8')
+
+        except Exception:
+
+            return 'no_notes'
+
+        try:
+
+            dest = _ask_save_path(md_path.stem + '.md', ['Markdown (*.md)', 'All files (*.*)'])
+
+            if dest is None:
+
+                return 'cancelled'
+
+            from project_exporter import notes_markdown
+
+            title = self._title_from_content(md_path) or _parse_stem(md_path.stem)['title']
+
+            dest.write_text(notes_markdown(md_text, title), encoding='utf-8')
+
+            return 'ok'
+
+        except Exception as e:
+
+            log.error(f"export_notes_md: {e}")
 
             return 'error'
 
@@ -4950,6 +4974,19 @@ def _parse_stem(stem: str) -> dict:
         }
 
     return {'title': stem, 'date': '', 'time': ''}
+
+
+def _ask_save_path(default_name: str, file_types: list) -> Path | None:
+    """Diálogo "Guardar como" de la ventana del panel. None si se cancela."""
+    import webview
+    wins = webview.windows
+    if not wins:
+        raise RuntimeError('no hay ventana para el diálogo')
+    result = wins[0].create_file_dialog(webview.SAVE_DIALOG, save_filename=default_name,
+                                        file_types=file_types)
+    if not result:
+        return None
+    return Path(result[0] if isinstance(result, (list, tuple)) else result)
 
 
 

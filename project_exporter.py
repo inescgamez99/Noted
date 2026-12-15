@@ -5,6 +5,7 @@ plano (los nombres ya se distinguen por el sufijo):
   Noted/{slug}.html            → notas (copia del HTML completo)
   Noted/{slug}_transcript.txt  → transcript
   Noted/{slug}_email.html      → versión limpia apta para email
+  Noted/{slug}.md              → notas en Markdown (si se activa; sin los ~~~ para Claude)
   Noted/{slug}.pdf             → PDF (si se activa)
 Antes eran cuatro subcarpetas (Transcripts, Notas, Email, PDF): en una carpeta
 de proyecto compartida con documentos de trabajo, cuatro carpetas por app se
@@ -56,16 +57,63 @@ def get_meeting_project(minutes_path: Path) -> dict | None:
     return None
 
 
-# ── Exportación principal ──────────────────────────────────────────────────────
-
 def project_folder(project: dict) -> str:
-    """La carpeta del proyecto en disco, o '' si no tiene.
-
-    El panel la guarda en 'output_dir' (app.js: saveNewProject / la carpeta
-    elegida en Ajustes); 'directory' es el nombre antiguo. Leyendo solo
-    'directory', ningun proyecto creado desde el panel exportaba nunca."""
+    """La carpeta de exportación del proyecto. La UI la guarda en 'output_dir';
+    'directory' es el nombre antiguo y solo se mira si no hay 'output_dir'."""
     return (project.get('output_dir') or project.get('directory') or '').strip()
 
+
+# Bloques de acciones para Claude Code (~~~instruction-for-claude, ~~~code_change...)
+_ACTION_BLOCK_RE = re.compile(r'~~~[\w-]+\n.*?~~~', re.DOTALL)
+
+# La seccion de acciones pendientes: la pestana Notas no la muestra (va en Acciones).
+PENDING_ACTIONS_RE = re.compile(
+    r'\n##\s+(Acciones\s+Pendientes|Pending\s+Actions)\b.*?(?=\n##\s|\Z)',
+    re.IGNORECASE | re.DOTALL)
+
+# Una linea del transcript: "[00:07] [Guille]: texto" o "[00:07] texto"
+_TRANSCRIPT_LINE_RE = re.compile(r'^\[(\d{1,3}:\d{2}(?::\d{2})?)\]\s*(?:\[([^\]]+)\]:\s*)?(.*)$')
+
+
+def notes_markdown(md_text: str, title: str) -> str:
+    """Las notas como se ven en la pestana Notas, en Markdown: el titulo como
+    '# Titulo', sin la linea TITULO:, sin la seccion de acciones pendientes y
+    sin bloques ~~~ para Claude Code."""
+    lines = md_text.splitlines()
+    if lines and lines[0].startswith('TITULO:'):
+        lines = lines[1:]
+    body = '\n' + '\n'.join(lines)
+    body = PENDING_ACTIONS_RE.sub('', body)
+    body = _ACTION_BLOCK_RE.sub('', body)
+    body = re.sub(r'\n{3,}', '\n\n', body).strip()
+    head = f'# {title.strip()}\n\n' if title and title.strip() else ''
+    return head + body + '\n'
+
+
+def transcript_markdown(text: str, title: str, date: str = '') -> str:
+    """El transcript en Markdown: titulo y fecha arriba, y cada intervencion en
+    su parrafo ('**[00:07] Guille:** texto'). Sin linea en blanco entre ellas,
+    Markdown las juntaria todas en un solo parrafo."""
+    out = []
+    if title and title.strip():
+        out.append(f'# {title.strip()}')
+    if date:
+        out.append(f'*{date}*')
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _TRANSCRIPT_LINE_RE.match(line)
+        if m and m.group(2):
+            out.append(f'**[{m.group(1)}] {m.group(2)}:** {m.group(3)}')
+        elif m:
+            out.append(f'**[{m.group(1)}]** {m.group(3)}')
+        else:
+            out.append(line)
+    return '\n\n'.join(out) + '\n'
+
+
+# ── Exportación principal ──────────────────────────────────────────────────────
 
 def _print_pdf(edge: str, html_src: Path, pdf_dst: Path) -> None:
     """HTML -> PDF con Edge headless.
@@ -108,14 +156,15 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
         return False
 
     # Preferencias de exportación POR PROYECTO (guardadas en projects.json).
-    # Por defecto todo activado si el proyecto no las tiene definidas.
+    # Si el proyecto no las tiene definidas: transcript, HTML y email sí; Markdown y PDF no.
     save_transcript = project.get('export_save_transcript', True)
     save_html       = project.get('export_save_html', True)
     save_email      = project.get('export_save_email', True)
+    save_md         = project.get('export_save_md', False)
     save_pdf        = project.get('export_save_pdf', False)
 
     # Sin ninguna copia pedida, ni siquiera se crea la carpeta 'Noted'.
-    if not (save_transcript or save_html or save_email or save_pdf):
+    if not (save_transcript or save_html or save_email or save_md or save_pdf):
         return False
 
     from config import ME_NAME
@@ -161,7 +210,16 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
         except Exception as e:
             log.warning(f"project_exporter: email HTML: {e}")
 
-    # 4 – PDF (generado desde el HTML via Edge headless)
+    # 4 – Markdown (lo más ligero de leer; sin los bloques ~~~ para Claude, como el email)
+    if save_md:
+        try:
+            md_text = _ACTION_BLOCK_RE.sub('', minutes_path.read_text(encoding='utf-8'))
+            md_text = re.sub(r'\n{3,}', '\n\n', md_text).strip() + '\n'
+            (noted_dir / f"{slug}.md").write_text(md_text, encoding='utf-8')
+        except Exception as e:
+            log.warning(f"project_exporter: Markdown: {e}")
+
+    # 5 – PDF (generado desde el HTML via Edge headless)
     if save_pdf:
         html_src = minutes_path.with_suffix('.html')
         pdf_dst = noted_dir / f"{slug}.pdf"
@@ -204,7 +262,8 @@ def remove_from_project_folder(minutes_path: Path, project: dict | None) -> int:
     copies = {'Transcripts': f"{slug}_transcript.txt", 'Notas': f"{slug}.html",
               'Email': f"{slug}_email.html", 'PDF': f"{slug}.pdf"}
     candidates = [base / sub / name for sub, name in copies.items()]
-    candidates += [base / 'Noted' / name for name in copies.values()]
+    # El .md (#73) solo existe dentro de la carpeta 'Noted'.
+    candidates += [base / 'Noted' / name for name in (*copies.values(), f"{slug}.md")]
     removed = 0
     for f in candidates:
         if f.is_file():
@@ -269,7 +328,7 @@ def _build_project_email_html(minutes_path: Path) -> str:
         md_text = '\n'.join(md_text.splitlines()[1:]).lstrip()
 
     # Quitar bloques de acciones Claude (~~~...~~~)
-    md_text = re.sub(r'~~~[\w-]+\n.*?~~~', '', md_text, flags=re.DOTALL)
+    md_text = _ACTION_BLOCK_RE.sub('', md_text)
 
     # Extraer fecha del stem (YYYYMMDD_HHMM)
     date_str = ''

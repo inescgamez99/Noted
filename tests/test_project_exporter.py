@@ -101,6 +101,27 @@ def test_si_la_carpeta_no_existe_no_se_crea(reunion, tr_dirs):
     assert not inexistente.exists()
 
 
+def test_exporta_a_la_carpeta_que_guarda_la_ui(reunion):
+    """La UI guarda la carpeta en 'output_dir', no en 'directory': hasta el
+    10/12/2026 el exportador solo miraba 'directory' y nunca exportaba nada."""
+    reunion['configurar'](directory=None, output_dir=str(reunion['destino']))
+
+    assert pe.export_to_project_folder(reunion['md']) is True
+    assert (reunion['destino'] / 'Noted' / f'{STEM}_transcript.txt').exists()
+
+
+def test_se_exporta_a_output_dir_y_no_a_directory(reunion, tr_dirs):
+    # (el otro test_output_dir_gana_a_directory, mas abajo, prueba project_folder)
+    viejo = tr_dirs / 'carpeta_vieja'
+    viejo.mkdir()
+    reunion['configurar'](directory=str(viejo), output_dir=str(reunion['destino']))
+
+    pe.export_to_project_folder(reunion['md'])
+
+    assert (reunion['destino'] / 'Noted').exists()
+    assert not (viejo / 'Noted').exists()
+
+
 def test_exporta_las_tres_carpetas_por_defecto(reunion):
     """Los defaults son True para transcript, html y email; False para el PDF."""
     reunion['configurar']()
@@ -166,6 +187,49 @@ def test_el_pdf_esta_desactivado_por_defecto(reunion):
     reunion['configurar']()
     pe.export_to_project_folder(reunion['md'])
     assert not list(reunion['destino'].rglob('*.pdf'))
+
+
+def test_el_markdown_esta_desactivado_por_defecto(reunion):
+    """Un proyecto ya configurado no empieza a recibir una carpeta nueva sin pedirla."""
+    reunion['configurar']()
+    pe.export_to_project_folder(reunion['md'])
+    assert not list(reunion['destino'].rglob('*.md'))
+
+
+def test_el_markdown_lleva_las_minutas_sin_los_bloques_para_claude(reunion):
+    reunion['md'].write_text(
+        'TITULO: Comite\n\n## Resumen\n\nTexto.\n\n'
+        '~~~instruction-for-claude\nactualizar el deck interno\n~~~\n\n## Cierre\n',
+        encoding='utf-8')
+    reunion['configurar'](export_save_md=True)
+
+    pe.export_to_project_folder(reunion['md'])
+
+    md = (reunion['destino'] / 'Noted' / f'{STEM}.md').read_text(encoding='utf-8')
+    assert md.startswith('TITULO: Comite')
+    assert '## Resumen' in md and '## Cierre' in md
+    assert 'actualizar el deck interno' not in md
+    assert '~~~' not in md
+
+
+def test_con_solo_el_markdown_pedido_tambien_se_exporta(reunion):
+    """Con el .md como unica copia pedida no se sale antes de tiempo (#58 salia
+    si no habia transcript, html, email ni pdf)."""
+    reunion['configurar'](export_save_md=True, export_save_transcript=False,
+                          export_save_html=False, export_save_email=False)
+    assert pe.export_to_project_folder(reunion['md']) is True
+    assert (reunion['destino'] / 'Noted' / f'{STEM}.md').exists()
+
+
+def test_reasignar_la_reunion_quita_tambien_su_markdown(reunion):
+    reunion['configurar'](export_save_md=True)
+    pe.export_to_project_folder(reunion['md'])
+    copia = reunion['destino'] / 'Noted' / f'{STEM}.md'
+    assert copia.exists()
+
+    pe.remove_from_project_folder(reunion['md'], {'output_dir': str(reunion['destino'])})
+
+    assert not copia.exists()
 
 
 def test_un_html_de_notas_ausente_no_aborta_la_exportacion(reunion):
@@ -335,3 +399,44 @@ def test_con_el_pdf_activado_se_genera_en_su_carpeta(reunion, monkeypatch):
     reunion['configurar'](export_save_pdf=True)
     assert pe.export_to_project_folder(reunion['md']) is True
     assert llamadas and llamadas[0].exists()
+
+
+# ── Descargas en Markdown (notas y transcript) ───────────────────────────
+
+MINUTA = ('TITULO: Comite\n'
+          '**Fecha:** 2026-09-17 | **Inicio:** 16:14\n\n'
+          '## Resumen\n\nTexto.\n\n'
+          '## Acciones Pendientes\n\n| Accion | Quien |\n|---|---|\n| Revisar | Ana |\n\n'
+          '~~~instruction-for-claude\nactualizar el deck interno\n~~~\n\n'
+          '## Notas Adicionales\n\nNada mas.\n')
+
+
+def test_las_notas_en_md_llevan_el_titulo_como_encabezado():
+    md = pe.notes_markdown(MINUTA, 'Comite Semanal')
+    assert md.startswith('# Comite Semanal\n\n**Fecha:**')
+    assert 'TITULO:' not in md
+
+
+def test_las_notas_en_md_son_las_de_la_pestana_sin_acciones():
+    """La pestana Notas no muestra las acciones pendientes (estan en Acciones)."""
+    md = pe.notes_markdown(MINUTA, 'Comite')
+    assert '## Resumen' in md and '## Notas Adicionales' in md
+    assert 'Acciones Pendientes' not in md
+    assert '| Revisar | Ana |' not in md
+    assert 'actualizar el deck interno' not in md
+
+
+def test_el_transcript_en_md_separa_cada_intervencion():
+    """Sin linea en blanco entre ellas, Markdown las junta en un solo parrafo."""
+    md = pe.transcript_markdown(
+        '[00:07] [Guille]: Buenos dias.\n[00:14] [Otros]: Hola.\n\n[00:20] sin etiqueta\n',
+        'Onboarding', '2026-12-15 09:03')
+    assert md == ('# Onboarding\n\n*2026-12-15 09:03*\n\n'
+                  '**[00:07] Guille:** Buenos dias.\n\n'
+                  '**[00:14] Otros:** Hola.\n\n'
+                  '**[00:20]** sin etiqueta\n')
+
+
+def test_una_linea_del_transcript_sin_hora_se_deja_tal_cual():
+    md = pe.transcript_markdown('Nota suelta del usuario', '')
+    assert md == 'Nota suelta del usuario\n'

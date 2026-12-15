@@ -378,3 +378,62 @@ def test_cambiar_el_proyecto_se_ve_aunque_el_md_no_cambie(api, dos_reuniones):
     acciones.write_text(json.dumps({'project_id': 'gsk', 'actions': []}), encoding='utf-8')
     os.utime(acciones, (time.time() + 5,) * 2)      # mtime distinto aunque el FS sea grueso
     assert next(m for m in api.get_meetings() if m['title'] == 'Titulo De Dentro')['project_id'] == 'gsk'
+
+
+# ── Descargar notas y transcript (el dialogo "Guardar como" se sustituye) ──
+
+def _reunion(tmp_path):
+    md = tmp_path / '20261215_0903_Onboarding_Core.md'
+    md.write_text('TITULO: Onboarding Core\n\n## Resumen\n\nTexto.\n\n'
+                  '## Acciones Pendientes\n\n| Revisar | Ana |\n', encoding='utf-8')
+    (tmp_path / f'{md.stem}_transcript.txt').write_text(
+        '[00:07] [Guille]: Hola.\n[00:14] [Otros]: Buenas.\n', encoding='utf-8')
+    return md
+
+
+def test_descargar_las_notas_en_md(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    destino = tmp_path / 'salida' / 'notas.md'
+    destino.parent.mkdir()
+    pedido = {}
+    monkeypatch.setattr(aw, '_ask_save_path',
+                        lambda nombre, tipos: pedido.update(nombre=nombre) or destino)
+
+    assert api.export_notes_md(str(md)) == 'ok'
+    assert pedido['nombre'] == f'{md.stem}.md'
+    texto = destino.read_text(encoding='utf-8')
+    assert texto.startswith('# Onboarding Core\n')
+    assert 'Revisar' not in texto
+
+
+def test_cancelar_la_descarga_de_las_notas_no_escribe_nada(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    monkeypatch.setattr(aw, '_ask_save_path', lambda *a: None)
+    antes = set(tmp_path.iterdir())
+
+    assert api.export_notes_md(str(md)) == 'cancelled'
+    assert set(tmp_path.iterdir()) == antes
+
+
+def test_el_transcript_se_propone_en_md_y_sale_formateado(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    destino = tmp_path / 'transcript.md'
+    pedido = {}
+    monkeypatch.setattr(aw, '_ask_save_path',
+                        lambda nombre, tipos: pedido.update(nombre=nombre, tipos=tipos) or destino)
+
+    assert api.export_transcript_file(str(md)) == 'ok'
+    assert pedido['nombre'] == f'{md.stem}_transcript.md'
+    assert pedido['tipos'][0].startswith('Markdown')
+    texto = destino.read_text(encoding='utf-8')
+    assert texto.startswith('# Onboarding Core\n\n*2026-12-15 09:03*\n')
+    assert '**[00:07] Guille:** Hola.\n\n**[00:14] Otros:** Buenas.' in texto
+
+
+def test_el_transcript_en_txt_se_guarda_tal_cual(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    destino = tmp_path / 'transcript.txt'
+    monkeypatch.setattr(aw, '_ask_save_path', lambda *a: destino)
+
+    assert api.export_transcript_file(str(md)) == 'ok'
+    assert destino.read_text(encoding='utf-8') == '[00:07] [Guille]: Hola.\n[00:14] [Otros]: Buenas.\n'
