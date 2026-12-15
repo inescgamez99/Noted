@@ -66,9 +66,11 @@ const title = { textContent: 'Viejo' };
 const allMeetings = [{ path: 'C:/m/a.md', title: 'Viejo' }, { path: 'C:/m/b.md', title: 'Otra' }];
 let pintado = null;
 const renderSidebar = (lista) => { pintado = lista.map(m => m.title); };
-const fn = new Function('allMeetings', 'renderSidebar', 'currentPath', 'document',
+// _rerenderSidebar (repinta respetando la busqueda) vive mas abajo en app.js.
+const _rerenderSidebar = () => renderSidebar(allMeetings);
+const fn = new Function('allMeetings', 'renderSidebar', '_rerenderSidebar', 'currentPath', 'document',
   code + '; return applyMeetingTitle;')(
-  allMeetings, renderSidebar, 'c:/m/a.md', { getElementById: () => title });
+  allMeetings, renderSidebar, _rerenderSidebar, 'c:/m/a.md', { getElementById: () => title });
 fn('C:/m/a.md', 'Nuevo');
 console.log(JSON.stringify({ pintado, detalle: title.textContent, lista: allMeetings[0].title }));
 """
