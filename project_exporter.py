@@ -62,6 +62,52 @@ def project_folder(project: dict) -> str:
 # Bloques de acciones para Claude Code (~~~instruction-for-claude, ~~~code_change...)
 _ACTION_BLOCK_RE = re.compile(r'~~~[\w-]+\n.*?~~~', re.DOTALL)
 
+# La seccion de acciones pendientes: la pestana Notas no la muestra (va en Acciones).
+PENDING_ACTIONS_RE = re.compile(
+    r'\n##\s+(Acciones\s+Pendientes|Pending\s+Actions)\b.*?(?=\n##\s|\Z)',
+    re.IGNORECASE | re.DOTALL)
+
+# Una linea del transcript: "[00:07] [Guille]: texto" o "[00:07] texto"
+_TRANSCRIPT_LINE_RE = re.compile(r'^\[(\d{1,3}:\d{2}(?::\d{2})?)\]\s*(?:\[([^\]]+)\]:\s*)?(.*)$')
+
+
+def notes_markdown(md_text: str, title: str) -> str:
+    """Las notas como se ven en la pestana Notas, en Markdown: el titulo como
+    '# Titulo', sin la linea TITULO:, sin la seccion de acciones pendientes y
+    sin bloques ~~~ para Claude Code."""
+    lines = md_text.splitlines()
+    if lines and lines[0].startswith('TITULO:'):
+        lines = lines[1:]
+    body = '\n' + '\n'.join(lines)
+    body = PENDING_ACTIONS_RE.sub('', body)
+    body = _ACTION_BLOCK_RE.sub('', body)
+    body = re.sub(r'\n{3,}', '\n\n', body).strip()
+    head = f'# {title.strip()}\n\n' if title and title.strip() else ''
+    return head + body + '\n'
+
+
+def transcript_markdown(text: str, title: str, date: str = '') -> str:
+    """El transcript en Markdown: titulo y fecha arriba, y cada intervencion en
+    su parrafo ('**[00:07] Guille:** texto'). Sin linea en blanco entre ellas,
+    Markdown las juntaria todas en un solo parrafo."""
+    out = []
+    if title and title.strip():
+        out.append(f'# {title.strip()}')
+    if date:
+        out.append(f'*{date}*')
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _TRANSCRIPT_LINE_RE.match(line)
+        if m and m.group(2):
+            out.append(f'**[{m.group(1)}] {m.group(2)}:** {m.group(3)}')
+        elif m:
+            out.append(f'**[{m.group(1)}]** {m.group(3)}')
+        else:
+            out.append(line)
+    return '\n\n'.join(out) + '\n'
+
 
 # ── Exportación principal ──────────────────────────────────────────────────────
 

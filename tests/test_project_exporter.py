@@ -295,3 +295,44 @@ def test_el_fallback_cierra_una_lista_que_acaba_el_texto(monkeypatch):
     monkeypatch.setattr(pe, '_HAS_MD', False)
     html = pe._md_to_email_html('parrafo\n\n- uno\n- dos')
     assert html.count('<ul') == html.count('</ul>') == 1
+
+
+# ── Descargas en Markdown (notas y transcript) ───────────────────────────
+
+MINUTA = ('TITULO: Comite\n'
+          '**Fecha:** 2026-09-17 | **Inicio:** 16:14\n\n'
+          '## Resumen\n\nTexto.\n\n'
+          '## Acciones Pendientes\n\n| Accion | Quien |\n|---|---|\n| Revisar | Ana |\n\n'
+          '~~~instruction-for-claude\nactualizar el deck interno\n~~~\n\n'
+          '## Notas Adicionales\n\nNada mas.\n')
+
+
+def test_las_notas_en_md_llevan_el_titulo_como_encabezado():
+    md = pe.notes_markdown(MINUTA, 'Comite Semanal')
+    assert md.startswith('# Comite Semanal\n\n**Fecha:**')
+    assert 'TITULO:' not in md
+
+
+def test_las_notas_en_md_son_las_de_la_pestana_sin_acciones():
+    """La pestana Notas no muestra las acciones pendientes (estan en Acciones)."""
+    md = pe.notes_markdown(MINUTA, 'Comite')
+    assert '## Resumen' in md and '## Notas Adicionales' in md
+    assert 'Acciones Pendientes' not in md
+    assert '| Revisar | Ana |' not in md
+    assert 'actualizar el deck interno' not in md
+
+
+def test_el_transcript_en_md_separa_cada_intervencion():
+    """Sin linea en blanco entre ellas, Markdown las junta en un solo parrafo."""
+    md = pe.transcript_markdown(
+        '[00:07] [Guille]: Buenos dias.\n[00:14] [Otros]: Hola.\n\n[00:20] sin etiqueta\n',
+        'Onboarding', '2026-12-15 09:03')
+    assert md == ('# Onboarding\n\n*2026-12-15 09:03*\n\n'
+                  '**[00:07] Guille:** Buenos dias.\n\n'
+                  '**[00:14] Otros:** Hola.\n\n'
+                  '**[00:20]** sin etiqueta\n')
+
+
+def test_una_linea_del_transcript_sin_hora_se_deja_tal_cual():
+    md = pe.transcript_markdown('Nota suelta del usuario', '')
+    assert md == 'Nota suelta del usuario\n'
