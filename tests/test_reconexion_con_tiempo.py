@@ -29,10 +29,18 @@ def test_volver_pasados_15_minutos_ya_es_otra_reunion(sesion):
     assert sesion('Daily Scrum', hace_min=16).has_pending_session('Daily Scrum') is False
 
 
-@pytest.mark.parametrize('nombre', ['Meeting join', 'manual', 'Meeting'])
+@pytest.mark.parametrize('nombre', ['manual', 'Meeting'])
 def test_con_un_nombre_generico_solo_si_es_casi_inmediato(sesion, nombre):
     assert sesion(nombre, hace_min=2).has_pending_session(nombre) is True
     assert sesion(nombre, hace_min=4).has_pending_session(nombre) is False
+
+
+@pytest.mark.parametrize('nombre', ['Meeting join', 'Unión a la reunión'])
+def test_la_ventana_al_unirse_nunca_es_reconexion(sesion, nombre):
+    # 'Meeting join' (Teams en ingles) es un titulo pasajero, como 'Unión a la
+    # reunión': no dice que llamada es, asi que ni volviendo enseguida se pega
+    # a la sesion anterior (PR #70 sobre #53).
+    assert sesion(nombre, hace_min=1).has_pending_session(nombre) is False
 
 
 def test_sin_marca_de_fin_cuenta_la_ultima_actividad(sesion):
