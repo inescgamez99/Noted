@@ -19,6 +19,7 @@ LO QUE ESTOS TESTS PROTEGEN
 4. El aviso dice el motivo real (sin sesion, sin CLI).
 """
 import json
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,7 @@ import minutes_generator as mg
 import outlook_sender as os_mod
 import project_context as pc
 import project_exporter as pe
+import teams_detector as td
 import tray_app as ta
 from audio_recorder import AudioRecorder
 
@@ -67,6 +69,7 @@ def ajustes(tr_dirs, **valores):
     ('2026-10-28_10-33_manual', None),
     ('2026-10-28_10-33_reunion', None),
     ('2026-10-28_14-32_Unión_a_la_reunión', None),                # titulo pasajero de Teams
+    ('2026-11-30_12-28_Meeting_join', None),                      # el mismo, Teams en ingles
     ('sin_fecha', None),
 ])
 def test_el_nombre_del_fichero_solo_cuenta_si_es_una_reunion(tray, stem, nombre):
@@ -76,27 +79,49 @@ def test_el_nombre_del_fichero_solo_cuenta_si_es_una_reunion(tray, stem, nombre)
 class Detector:
     def __init__(self, nombre):
         self.current_meeting_name = nombre
+        self.in_call = nombre is not None
 
 
-def grabando(tray, stem, nombre):
+@pytest.fixture(autouse=True)
+def ventana_de_teams(monkeypatch):
+    """Lo que dice teams_detector.meeting_window_name. Por defecto, que UI Automation
+    no puede preguntar: el titulo es el del detector, como antes del 30/11/2026."""
+    estado = {'respuesta': ('no_uia', None)}
+    monkeypatch.setattr(td, 'meeting_window_name', lambda: estado['respuesta'])
+    return estado
+
+
+def grabando(tray, stem, nombre, hace=120):
+    """Una grabacion en curso desde hace `hace` segundos, con el detector en una
+    llamada con ese nombre (sin llamada si es None)."""
     tray._recording_path = ta.RECORDINGS_DIR / f'{stem}.wav'
+    tray._recording_start = time.time() - hace
     tray._detector = Detector(nombre)
     return tray._recording_path.with_suffix('.title')
+
+
+def apunta(tray):
+    """_note_teams_title, esperando a su busqueda, que va en un hilo aparte."""
+    tray._title_next_lookup = 0.0
+    tray._note_teams_title()
+    for hilo in threading.enumerate():
+        if hilo.name == 'TeamsTitle':
+            hilo.join(5)
 
 
 def test_una_grabacion_manual_apunta_el_titulo_de_teams(tray):
     """EL CASO: a las 14:33 Teams ya sabia el nombre de la reunion y la grabacion
     manual no lo guardo en ningun sitio."""
     titulo = grabando(tray, STEM, 'IFC Roadmapping on steroids')
-    tray._note_teams_title()
+    apunta(tray)
     assert titulo.read_text(encoding='utf-8') == 'IFC Roadmapping on steroids'
 
 
 def test_vale_el_primer_titulo(tray):
     titulo = grabando(tray, STEM, 'Kickoff Orion')
-    tray._note_teams_title()
+    apunta(tray)
     tray._detector.current_meeting_name = 'Otra ventana de Teams'
-    tray._note_teams_title()
+    apunta(tray)
     assert titulo.read_text(encoding='utf-8') == 'Kickoff Orion'
 
 
@@ -107,15 +132,145 @@ def test_vale_el_primer_titulo(tray):
 ])
 def test_no_apunta_lo_que_no_es_un_titulo_nuevo(tray, stem, nombre):
     titulo = grabando(tray, stem, nombre)
-    tray._note_teams_title()
+    apunta(tray)
     assert not titulo.exists()
 
 
 def test_sin_grabacion_no_apunta_nada(tray):
     tray._recording_path = None
     tray._detector = Detector('Kickoff Orion')
-    tray._note_teams_title()
+    apunta(tray)
     assert not list(ta.RECORDINGS_DIR.glob('*.title'))
+
+
+# ── El titulo es el de la ventana con el boton de salir (30/11/2026) ──────────
+
+def test_vale_el_de_la_ventana_de_la_reunion_no_el_del_chat(tray, ventana_de_teams):
+    """EL CASO: el detector tenia el chat de mas arriba, «Comunidades y espacio
+    propio», y la grabacion manual se quedo con ese nombre, sin capturas."""
+    titulo = grabando(tray, STEM, 'Comunidades y espacio propio')
+    ventana_de_teams['respuesta'] = ('found', 'Comite Semanal')
+    apunta(tray)
+    assert titulo.read_text(encoding='utf-8') == 'Comite Semanal'
+
+
+@pytest.mark.parametrize('pasajero', ['Unión a la reunión', 'Meeting join'])
+def test_si_la_reunion_aun_se_esta_uniendo_espera(tray, ventana_de_teams, pasajero):
+    titulo = grabando(tray, STEM, 'Comunidades y espacio propio')
+    ventana_de_teams['respuesta'] = ('found', pasajero)
+    apunta(tray)
+    assert not titulo.exists(), "ni el pasajero ni el del detector"
+    ventana_de_teams['respuesta'] = ('found', 'Comite Semanal')
+    apunta(tray)
+    assert titulo.read_text(encoding='utf-8') == 'Comite Semanal'
+
+
+def test_sin_boton_a_la_vista_no_se_apunta_el_del_detector(tray, ventana_de_teams):
+    """La reunion minimizada, o un dialogo que tapa el boton: el del detector puede
+    ser un chat. Mejor sin .title (el titulo sale de Outlook o de la hora) que con
+    el de un chat."""
+    titulo = grabando(tray, STEM, 'Comunidades y espacio propio', hace=3600)
+    ventana_de_teams['respuesta'] = ('missing', None)
+    apunta(tray)
+    assert not titulo.exists()
+
+
+def test_sin_ui_automation_el_del_detector_pasado_un_minuto(tray, ventana_de_teams):
+    """Un fallo pasajero de COM no basta para apuntar el del detector."""
+    titulo = grabando(tray, STEM, 'Kickoff Orion', hace=10)
+    ventana_de_teams['respuesta'] = ('no_uia', None)
+    apunta(tray)
+    assert not titulo.exists()
+    tray._recording_start = time.time() - ta._TITLE_FALLBACK_AFTER_S - 1
+    apunta(tray)
+    assert titulo.read_text(encoding='utf-8') == 'Kickoff Orion'
+
+
+def test_sin_llamada_no_se_pregunta_a_teams(tray, monkeypatch):
+    """Una grabacion manual sin llamada de Teams no tiene reunion que buscar:
+    preguntar cada poco a sus ventanas solo le cuesta CPU a Teams."""
+    grabando(tray, STEM, None)
+    monkeypatch.setattr(td, 'meeting_window_name', lambda: pytest.fail('no hay llamada'))
+    apunta(tray)
+
+
+def test_cada_busqueda_sin_resultado_espera_el_doble(tray, ventana_de_teams, monkeypatch):
+    grabando(tray, STEM, 'Kickoff Orion')
+    ventana_de_teams['respuesta'] = ('missing', None)
+    reloj = [1000.0]
+    monkeypatch.setattr(ta.time, 'monotonic', lambda: reloj[0])
+    esperas = []
+    for _ in range(6):
+        tray._note_teams_title()
+        for hilo in threading.enumerate():
+            if hilo.name == 'TeamsTitle':
+                hilo.join(5)
+        esperas.append(tray._title_next_lookup - reloj[0])
+        reloj[0] = tray._title_next_lookup
+    assert esperas == [5, 10, 20, 40, 60, 60]
+    tray._recording_path = ta.RECORDINGS_DIR / '2026-10-28_11-40_manual.wav'
+    tray._note_teams_title()
+    assert tray._title_next_lookup - reloj[0] == 5, "otra grabacion empieza de nuevo"
+
+
+def test_no_apunta_en_otra_grabacion_si_cambio_mientras_buscaba(tray, monkeypatch):
+    titulo = grabando(tray, STEM, 'Kickoff Orion')
+
+    def otra_grabacion():
+        tray._recording_path = ta.RECORDINGS_DIR / '2026-10-28_11-40_manual.wav'
+        return 'found', 'Comite Semanal'
+
+    monkeypatch.setattr(td, 'meeting_window_name', otra_grabacion)
+    apunta(tray)
+    assert not titulo.exists() and not list(ta.RECORDINGS_DIR.glob('*.title'))
+
+
+def test_no_pisa_un_titulo_apuntado_mientras_buscaba(tray, monkeypatch):
+    titulo = grabando(tray, STEM, 'Kickoff Orion')
+
+    def ya_apuntado():
+        titulo.write_text('Revision semanal', encoding='utf-8')
+        return 'found', 'Comite Semanal'
+
+    monkeypatch.setattr(td, 'meeting_window_name', ya_apuntado)
+    apunta(tray)
+    assert titulo.read_text(encoding='utf-8') == 'Revision semanal'
+
+
+def test_la_busqueda_no_frena_al_ticker_y_va_de_una_en_una(tray, monkeypatch):
+    """Preguntar a Teams puede tardar segundos, y quien llama es el ticker, que
+    escribe el estado cada segundo."""
+    grabando(tray, STEM, 'Kickoff Orion')
+    soltar, preguntas = threading.Event(), []
+
+    def lenta():
+        preguntas.append(1)
+        soltar.wait(5)
+        return 'found', 'Comite Semanal'
+
+    monkeypatch.setattr(td, 'meeting_window_name', lenta)
+    inicio = time.monotonic()
+    tray._note_teams_title()
+    tray._title_next_lookup = 0.0
+    tray._note_teams_title()                    # la primera sigue buscando
+    assert time.monotonic() - inicio < 1
+    soltar.set()
+    apunta(tray)
+    assert len(preguntas) == 1
+
+
+def test_un_fallo_buscando_no_deja_la_busqueda_bloqueada(tray, monkeypatch, caplog):
+    titulo = grabando(tray, STEM, 'Kickoff Orion')
+
+    def rota():
+        raise RuntimeError('UIA')
+
+    monkeypatch.setattr(td, 'meeting_window_name', rota)
+    apunta(tray)
+    assert 'No se pudo apuntar el título' in caplog.text and not tray._title_lookup_busy
+    monkeypatch.setattr(td, 'meeting_window_name', lambda: ('found', 'Comite Semanal'))
+    apunta(tray)
+    assert titulo.read_text(encoding='utf-8') == 'Comite Semanal'
 
 
 def test_el_ticker_lo_apunta_y_un_error_no_lo_para(tray, monkeypatch):

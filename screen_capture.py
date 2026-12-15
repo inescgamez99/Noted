@@ -156,6 +156,79 @@ def capture(hwnd: int) -> Shot:
         _restore_dpi(previous)
 
 
+_DWMWA_EXTENDED_FRAME_BOUNDS = 9
+
+
+def frame_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """El marco que se ve de la ventana, sin los bordes invisibles que suma
+    GetWindowRect: lo que pinta DWM. En pixeles reales si el hilo esta en DPI real
+    (_thread_dpi_aware). None si no se puede leer."""
+    import ctypes.wintypes as wt
+    r = wt.RECT()
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                hwnd, _DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+            return None
+    except Exception:
+        return None
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def excluded_from_capture(hwnd: int) -> bool:
+    """La ventana no sale en las capturas (SetWindowDisplayAffinity con
+    WDA_EXCLUDEFROMCAPTURE o WDA_MONITOR): asi marca Teams su barra de compartir,
+    su vista compacta y su borde."""
+    import ctypes.wintypes as wt
+    affinity = wt.DWORD()
+    try:
+        if not ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity)):
+            return False
+    except Exception:
+        return False
+    return affinity.value != 0
+
+
+def capture_shared(kind: str, hwnd: int | None, rect: tuple[int, int, int, int]) -> Shot:
+    """Lo que el usuario presenta en Teams (teams_detector.shared_area), o
+    CaptureError. Las ventanas de Teams (el borde, la barra de compartir, la vista
+    compacta) no salen en ninguna captura: Teams las marca asi (medido el
+    30/11/2026).
+    - 'screen': esa zona de la pantalla, que es lo que ven los asistentes.
+    - 'window': la ventana compartida sola, con PrintWindow, recortada a su marco:
+      los asistentes no ven lo que tenga encima (una notificacion, por ejemplo). Si
+      sale negra, la pantalla, solo si lo que se ve ahi es ella."""
+    if kind == 'window' and not hwnd:
+        raise CaptureError('failed')        # sin ventana no se copia la zona: podria ser otra
+    previous = _thread_dpi_aware()
+    try:
+        if kind == 'window':
+            import win32gui
+            title = win32gui.GetWindowText(hwnd) or ''
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            img = None
+            try:
+                img = _print_window(hwnd, right - left, bottom - top)
+            except Exception as e:
+                log.info(f"PrintWindow no pudo capturar la ventana compartida ({e}); se prueba con la pantalla")
+            if img is not None and not is_black(img):
+                crop = (max(rect[0] - left, 0), max(rect[1] - top, 0),
+                        min(rect[2] - left, img.width), min(rect[3] - top, img.height))
+                return Shot(img.crop(crop), 'shared_window', title)
+            if not _shows_window(hwnd, rect):
+                log.info("La ventana compartida no salio con PrintWindow y otra la tapa: no se copia la pantalla")
+                raise CaptureError('covered')
+            img = _screen_grab(rect)
+            if is_black(img):
+                raise CaptureError('blocked')
+            return Shot(img, 'shared_window', title)
+        img = _screen_grab(rect)
+        if is_black(img):
+            raise CaptureError('blocked')
+        return Shot(img, 'shared_screen', '')
+    finally:
+        _restore_dpi(previous)
+
+
 def _unique(path: Path) -> Path:
     n, candidate = 2, path
     while candidate.exists():
