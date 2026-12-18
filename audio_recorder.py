@@ -86,6 +86,12 @@ _MIC_STALL_SECONDS = 2.0      # sin callbacks: el stream está muerto
 _MIC_SILENT_SECONDS = 15.0    # solo ceros digitales: el dispositivo ya no entrega señal
 _MIC_SILENT_RETRY = 30.0      # entre reaperturas por silencio (puede ser mute de hardware)
 _MIC_RETRY_WAIT = 2.0         # entre intentos mientras no hay micrófono
+_MIC_CLOSE_WAIT = 3.0         # lo que se espera al cierre del micro muerto antes de abrir otro
+_PA_REFRESH_LOG_EVERY = 60.0  # el aviso de "reiniciando PortAudio", como mucho cada minuto
+# Las llamadas a PortAudio de este proceso que abren streams o lo reinician, una
+# a una: reiniciarlo (sd._terminate) libera los streams abiertos, tambien el que
+# otro hilo esta creando en ese momento (ver _refresh_portaudio).
+_PA_LOCK = threading.RLock()
 _MIC_WARN_AFTER = 6.0         # sin micrófono tanto tiempo: avisar al usuario
 # Un dispositivo muerto no entrega ceros exactos sino ±1-2 LSB de 16 bits
 # (~3e-5 a 6e-5): en la prueba del 28/10 el micro estuvo así 25 s y con el
@@ -186,6 +192,12 @@ class AudioRecorder:
         # Estado de la vigilancia del micrófono (ver _mic_watchdog).
         self._mic_lock = threading.Lock()        # contadores que toca el callback
         self._mic_swap_lock = threading.Lock()   # serializa reabrir/cerrar el stream
+        # Los hilos que cierran micros anteriores al reabrir (ver _refresh_portaudio).
+        self._mic_closers: list[threading.Thread] = []
+        self._mic_closer_warned = False
+        self._pa_refresh_logged = 0.0
+        # Stereo Mix creando su stream: hasta que lo apunta, no se reinicia PortAudio.
+        self._stereo_opening = False
         self._mic_last_cb: float = 0.0
         self._mic_last_loud: float = 0.0
         self._mic_samples: int = 0
@@ -424,50 +436,72 @@ class AudioRecorder:
         return cands
 
     def _open_mic_stream(self) -> bool:
-        last = None
-        for dev in self._mic_candidates():
-            stream = None
-            try:
-                stream = sd.InputStream(
-                    samplerate=SAMPLE_RATE, channels=1, dtype='float32',
-                    blocksize=int(SAMPLE_RATE * 0.1), device=dev,
-                    callback=self._mic_cb,
-                )
-                stream.start()
-            except Exception as e:
-                last = e
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
-                continue
-            now = time.monotonic()
-            with self._mic_lock:
-                self._mic_last_cb = now
-                self._mic_last_loud = now
-            self._stream = stream
-            try:
-                name = sd.query_devices(stream.device)['name']
-            except Exception:
-                name = str(dev)
-            log.info(f"Micrófono abierto: {name}")
-            return True
-        self._mic_error = str(last) if last else 'no hay dispositivos de entrada'
-        return False
+        with _PA_LOCK:
+            last = None
+            for dev in self._mic_candidates():
+                stream = None
+                try:
+                    stream = sd.InputStream(
+                        samplerate=SAMPLE_RATE, channels=1, dtype='float32',
+                        blocksize=int(SAMPLE_RATE * 0.1), device=dev,
+                        callback=self._mic_cb,
+                    )
+                    stream.start()
+                except Exception as e:
+                    last = e
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                    continue
+                now = time.monotonic()
+                with self._mic_lock:
+                    self._mic_last_cb = now
+                    self._mic_last_loud = now
+                self._stream = stream
+                try:
+                    name = sd.query_devices(stream.device)['name']
+                except Exception:
+                    name = str(dev)
+                log.info(f"Micrófono abierto: {name}")
+                return True
+            self._mic_error = str(last) if last else 'no hay dispositivos de entrada'
+            return False
 
     def _refresh_portaudio(self):
         """PortAudio guarda la lista de dispositivos del momento en que arrancó.
         Tras un cambio de auriculares el "por defecto" sigue apuntando al
         anterior hasta reiniciarlo. No se hace si el loopback por Stereo Mix
-        tiene un stream abierto, porque se lo llevaría por delante."""
-        if self._stereo_stream is not None:
-            return
-        try:
-            sd._terminate()
-            sd._initialize()
-        except Exception as e:
-            log.warning(f"No se pudo refrescar la lista de dispositivos de audio: {e}")
+        tiene un stream abierto, porque se lo llevaría por delante.
+
+        Tampoco mientras el micro anterior se sigue cerrando (_reopen_mic): un
+        dispositivo muerto puede bloquear su cierre dentro de PortAudio, y
+        destruir PortAudio a mitad de ese cierre rompe el proceso. EL CASO
+        (18/12/2026): el Jabra se cayó en una llamada, Noted reabrió el micro y
+        murió en ntdll (0xC0000005) sin una línea más en el log; se perdió el
+        final de la reunión. Se abre con la lista de dispositivos que hay, y se
+        refresca en el siguiente intento, cuando el cierre haya terminado.
+        Ni mientras Stereo Mix crea su stream y aun no lo ha apuntado."""
+        with _PA_LOCK:
+            if self._stereo_stream is not None or self._stereo_opening:
+                return
+            if any(t.is_alive() for t in tuple(self._mic_closers)):
+                if not self._mic_closer_warned:
+                    self._mic_closer_warned = True
+                    log.warning("El micrófono anterior sigue cerrándose: no se reinicia PortAudio "
+                                "hasta que termine (se abre con la lista de dispositivos actual)")
+                return
+            self._mic_closer_warned = False
+            now = time.monotonic()
+            if now - self._pa_refresh_logged >= _PA_REFRESH_LOG_EVERY:
+                self._pa_refresh_logged = now
+                log.info("Reiniciando PortAudio para ver los dispositivos de audio actuales")
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as e:
+                log.warning(f"No se pudo refrescar la lista de dispositivos de audio: {e}")
 
     def _mic_pad_to_now(self):
         """Rellena con silencio lo que falta del micrófono respecto al reloj,
@@ -498,7 +532,10 @@ class AudioRecorder:
                         pass
                 closer = threading.Thread(target=_close, daemon=True, name='MicClose')
                 closer.start()
-                closer.join(timeout=3)
+                closer.join(timeout=_MIC_CLOSE_WAIT)
+                # Solo aqui, bajo _mic_swap_lock, se cambia la lista; _refresh_portaudio
+                # solo la lee (tambien se llama al empezar a grabar, sin este lock).
+                self._mic_closers = [t for t in self._mic_closers if t.is_alive()] + [closer]
             self._refresh_portaudio()
             self._mic_pad_to_now()
             return self._open_mic_stream()
@@ -1154,9 +1191,23 @@ class AudioRecorder:
         return out
 
     def _start_stereo_mix_loopback(self, still=None) -> bool:
+        # Hasta apuntar el stream en _stereo_stream, _refresh_portaudio no reinicia
+        # PortAudio: se llevaria por delante el stream recien creado. Una marca y no
+        # _PA_LOCK de principio a fin, porque el stream se apunta bajo _start_lock, y
+        # _refresh_portaudio se llama con _start_lock tomado (orden: _start_lock,
+        # luego _PA_LOCK).
+        with _PA_LOCK:
+            self._stereo_opening = True
+        try:
+            return self._open_stereo_mix(still)
+        finally:
+            self._stereo_opening = False
+
+    def _open_stereo_mix(self, still=None) -> bool:
         keywords = ('stereo mix', 'mezcla estereo', 'what u hear', 'wave out mix', 'loopback')
         try:
-            devices = sd.query_devices()
+            with _PA_LOCK:
+                devices = sd.query_devices()
             for i, dev in enumerate(devices):
                 name = dev['name'].lower()
                 if dev['max_input_channels'] > 0 and any(k in name for k in keywords):
@@ -1172,10 +1223,11 @@ class AudioRecorder:
                     # grabacion ya termino, el reintento escribia un .part nuevo
                     # despues de que la limpieza hubiera corrido: 824 KB de ceros
                     # el 22/09/2026.
-                    stream = sd.InputStream(
-                        device=i, samplerate=SAMPLE_RATE, channels=1,
-                        dtype='float32', blocksize=int(SAMPLE_RATE * 0.1), callback=cb,
-                    )
+                    with _PA_LOCK:
+                        stream = sd.InputStream(
+                            device=i, samplerate=SAMPLE_RATE, channels=1,
+                            dtype='float32', blocksize=int(SAMPLE_RATE * 0.1), callback=cb,
+                        )
                     # Bajo el lock de start()/stop(), como en el WASAPI, y en una
                     # variable local hasta saberlo: si la grabación ya no es la
                     # que lo pidió, no se toca nada suyo (ni el stream, ni su
@@ -1188,7 +1240,8 @@ class AudioRecorder:
                         self._loop_ch = 1
                         self._stereo_stream = stream
                         self._open_loop_writer()
-                        stream.start()
+                        with _PA_LOCK:
+                            stream.start()
                     log.info(f"Stereo Mix loopback: {dev['name']}")
                     return True
         except Exception as e:
