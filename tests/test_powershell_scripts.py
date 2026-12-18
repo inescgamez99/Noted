@@ -217,3 +217,86 @@ def test_el_watchdog_valida_el_pid_del_lock_con_Get_TRLivePid():
         "Get-TRLivePid (comprueba que el proceso sea Python)")
     assert not re.search(r'\$alive\s*=\s*Get-Process\s+-Id\s+\$pid_in_lock', texto), (
         "Get-Process -Id sobre el PID del lock sin comprobar el nombre del proceso")
+
+
+# ── El watchdog mata un daemon colgado (Wait-TRDaemon) ───────────────────────
+# INCIDENTE (18/12/2026): Noted se congelo al reabrir el micro en una llamada,
+# se rompio 70 s despues y Windows lo retuvo 2 min mas; el watchdog solo
+# esperaba a que el proceso terminase. Ahora mira el latido (.heartbeat, que el
+# ticker toca cada 5 s) y mata al daemon que deja de latir.
+
+def _vigilar(tmp_path, cuerpo: str, hang: int = 2, kill: bool = True) -> list[str]:
+    """Lanza un daemon falso (un powershell con `cuerpo`) y lo vigila con
+    Wait-TRDaemon. Devuelve [Result, segundos, HasExited, avisos separados por |]."""
+    hb = tmp_path / '.heartbeat'
+    falso = tmp_path / 'falso.ps1'
+    falso.write_text(cuerpo.replace('HB', str(hb)), encoding='utf-8-sig')
+    sonda = tmp_path / 'sonda.ps1'
+    sonda.write_text(
+        f". '{REPO / 'tr_env.ps1'}'\n"
+        "$script:avisos = @()\n"
+        "$start = Get-Date\n"
+        "Start-Sleep -Milliseconds 100\n"
+        f"$p = Start-Process -FilePath powershell.exe -WindowStyle Hidden -PassThru "
+        f"-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{falso}'\n"
+        "$t0 = Get-Date\n"
+        f"$r = Wait-TRDaemon -Process $p -Heartbeat '{hb}' -StartTime $start -HangSeconds {hang} "
+        f"-PollMs 200 {'-Kill' if kill else ''} -Report {{ param($m) $script:avisos += $m }}\n"
+        "\"$($r.Result) $([int]((Get-Date) - $t0).TotalSeconds) $($p.HasExited) "
+        "$(($script:avisos -join '|') -replace ' ', '_')\"\n",
+        encoding='utf-8-sig')
+    r = subprocess.run([_PWSH, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(sonda)],
+                       capture_output=True, text=True, timeout=90)
+    assert r.returncode == 0, r.stdout + r.stderr
+    partes = r.stdout.strip().splitlines()[-1].split()
+    return partes + [''] * (4 - len(partes))
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PWSH, reason='no hay PowerShell en esta maquina')
+def test_un_daemon_que_deja_de_latir_se_mata(tmp_path):
+    resultado, segundos, murio, _ = _vigilar(tmp_path, "New-Item -Force -Path 'HB' | Out-Null\nStart-Sleep 60\n")
+    assert resultado == 'hung' and murio == 'True'
+    assert int(segundos) < 20, "a los ~2 s sin latido, no al terminar solo (60 s)"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PWSH, reason='no hay PowerShell en esta maquina')
+def test_en_modo_observacion_no_se_mata_y_se_apunta_el_paro(tmp_path):
+    """Revision del 18/12/2026: antes de matar, una semana midiendo los paros
+    reales; un daemon que graba bien no puede morir por un paron legitimo."""
+    cuerpo = ("New-Item -Force -Path 'HB' | Out-Null\nStart-Sleep 4\n"
+              "(New-Item -Force -Path 'HB').LastWriteTime = Get-Date\nStart-Sleep 1\n")
+    resultado, _segundos, murio, avisos = _vigilar(tmp_path, cuerpo, kill=False)
+    assert resultado == 'exited' and murio == 'True', "termino solo: no se le mato"
+    assert 'parado' in avisos and 'recuperado' in avisos
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PWSH, reason='no hay PowerShell en esta maquina')
+def test_un_daemon_que_late_no_se_mata(tmp_path):
+    cuerpo = "1..10 | ForEach-Object { (New-Item -Force -Path 'HB').LastWriteTime = Get-Date; Start-Sleep -Milliseconds 500 }\n"
+    resultado, _segundos, murio, avisos = _vigilar(tmp_path, cuerpo)
+    assert resultado == 'exited' and murio == 'True' and avisos == ''
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PWSH, reason='no hay PowerShell en esta maquina')
+def test_mientras_arranca_sin_latido_no_se_le_exige(tmp_path):
+    """El daemon tarda hasta 2 min en arrancar, sin latir; un latido viejo, de
+    otro daemon, tampoco cuenta."""
+    hb = tmp_path / '.heartbeat'
+    hb.write_text('')
+    import os
+    os.utime(hb, (1, 1))
+    resultado, _segundos, _murio, _ = _vigilar(tmp_path, "Start-Sleep 4\n")
+    assert resultado == 'exited'
+
+
+@pytest.mark.unit
+def test_el_watchdog_espera_con_Wait_TRDaemon_y_de_momento_solo_observa():
+    texto = WATCHDOG.read_text(encoding='utf-8-sig')
+    assert re.search(r'Wait-TRDaemon\s+-Process\s+\$proc', texto)
+    assert not re.search(r'\$proc\.WaitForExit\(\)', texto), "esperar sin mirar el latido"
+    assert "$hangKill = $env:NOTED_HANG_KILL -eq '1'" in texto, "matar solo si se activa"
+    assert re.search(r"NOTED_HANG_SECONDS -ge 15", texto), "un umbral de 0-14 s mataria a cualquiera"
