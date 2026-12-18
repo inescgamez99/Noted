@@ -224,6 +224,10 @@ log = logging.getLogger(__name__)
 
 # Cada cuanto se mira el disco mientras se graba (ver disk_guard).
 DISK_CHECK_EVERY_S = 20.0
+# Cada cuanto se toca el latido que mira watchdog.ps1 (ver TrayApp._beat), y
+# cuanto puede llevar el ticker de la grabacion sin dar señal antes de dejar de latir.
+HEARTBEAT_EVERY_S = 5.0
+TICKER_STALE_S = 30.0
 # Una transcripcion apartada por una grabacion (ver _defer_reason) mira cada
 # tanto si ya puede seguir.
 DEFER_RECHECK_S = 10.0
@@ -351,6 +355,7 @@ class TrayApp:
         threading.Thread(target=self._recover_pending, daemon=True, name='PipelineRecovery').start()
         threading.Thread(target=self._retry_pending_loop, daemon=True, name='PendingMinutesRetry').start()
         threading.Thread(target=self._login_expiry_loop, daemon=True, name='ClaudeLoginWatch').start()
+        threading.Thread(target=self._heartbeat_loop, daemon=True, name='Heartbeat').start()
         threading.Thread(target=self._notification_poller, daemon=True, name='NotificationPoller').start()
         if (PROJECT_DIR / 'email_brain_updater.py').exists():
             self._start_daily_brain_scan()
@@ -462,6 +467,7 @@ class TrayApp:
             self._disk_levels = disk_guard.Levels()
             self._disk_next_check = 0.0
             self._ticker_stop.clear()
+            self._last_tick = time.monotonic()      # el latido no espera a su primera vuelta
             t = threading.Thread(target=self._ticker, daemon=True, name='TrayTicker')
             t.start()
             self._set_icon(_ICON_RECORDING, 'Noted - Recording 00:00')
@@ -825,8 +831,32 @@ class TrayApp:
         s = _STR.get(get_ui_language(), _STR['en'])
         self._notify('Noted ⚠', s['mic_muted_warning'].format(name=st.name))
 
+    _last_tick = 0.0
+
+    def _heartbeat_loop(self):
+        while True:
+            self._beat()
+            time.sleep(HEARTBEAT_EVERY_S)
+
+    def _beat(self):
+        """El latido del daemon: toca PROJECT_DIR/.heartbeat, desde su propio
+        hilo, cada HEARTBEAT_EVERY_S, grabe o no (el ticker solo corre grabando).
+        Grabando, solo si el ticker de la grabacion ha dado señal en los ultimos
+        TICKER_STALE_S: es lo que se congelo. watchdog.ps1 (Wait-TRDaemon, en
+        tr_env.ps1) vigila el latido. EL CASO (18/12/2026): Noted se quedo
+        congelado al reabrir el microfono en una llamada y el watchdog solo
+        esperaba a que el proceso terminase, que tardo 3 min. Tocar el fichero
+        no ocupa disco: funciona con el disco lleno."""
+        if self._recording_start and time.monotonic() - self._last_tick > TICKER_STALE_S:
+            return
+        try:
+            (PROJECT_DIR / '.heartbeat').touch()
+        except OSError:
+            pass
+
     def _ticker(self):
         while not self._ticker_stop.wait(1.0):
+            self._last_tick = time.monotonic()
             if self._recording_start:
                 elapsed = int(time.time() - self._recording_start)
                 m, s = divmod(elapsed, 60)

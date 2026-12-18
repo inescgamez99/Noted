@@ -112,6 +112,15 @@ if ($existing.Count -gt 0) {
 $python = $pyEnv.Pythonw
 Log "Python: $python (origen: $($pyEnv.Source))"
 
+# Segundos sin latido para dar el daemon por colgado (Wait-TRDaemon), y si se le
+# mata o solo se apunta. Primero se observa (desde el 18/12/2026): con los datos
+# de los paros reales se decide si matar, y con que umbral.
+$hangSeconds = 60
+if ($env:NOTED_HANG_SECONDS -match '^\d+$' -and [int]$env:NOTED_HANG_SECONDS -ge 15) {
+    $hangSeconds = [int]$env:NOTED_HANG_SECONDS
+}
+$hangKill = $env:NOTED_HANG_KILL -eq '1'
+
 while ($true) {
     # Limpiar lock huerfano
     if (Test-Path $lockf) {
@@ -156,7 +165,13 @@ while ($true) {
         continue
     }
     Log "Daemon arrancado PID=$($proc.Id)"
-    $proc.WaitForExit()
+    # Se espera a que termine, mirando su latido (Wait-TRDaemon).
+    $fin = Wait-TRDaemon -Process $proc -Heartbeat (Join-Path $dir '.heartbeat') `
+        -StartTime $startTime -HangSeconds $hangSeconds -Kill:$hangKill `
+        -Report { param($msg) Log $msg }
+    if ($fin.Result -eq 'hung') {
+        Log "Daemon PID=$($proc.Id) colgado: sin latido desde hace $($fin.Age)s. Se ha matado."
+    }
     $exitCode = $proc.ExitCode
     $elapsed  = [int]((Get-Date) - $startTime).TotalSeconds
     Log "Daemon PID=$($proc.Id) termino tras ${elapsed}s (exit $exitCode). Reiniciando en 5s..."

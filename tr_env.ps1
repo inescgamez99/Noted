@@ -150,6 +150,65 @@ function Get-TRLivePid {
 }
 
 
+function Wait-TRDaemon {
+    # Espera a que el daemon termine, y lo mata si se cuelga: si su latido
+    # (.heartbeat, que el ticker de tray_app toca cada 5 s) lleva mas de
+    # HangSeconds parado. Solo cuenta un latido de ESTE daemon (posterior a
+    # StartTime): mientras arranca todavia no late y no se le exige. Si el
+    # propio watchdog estuvo parado (el PC suspendido), se da otro plazo
+    # entero antes de decidir. Mata con taskkill, no con WMI.
+    # EL CASO (18/12/2026): Noted se congelo al reabrir el micro a las 10:54:38,
+    # se rompio a las 10:55:47 y Windows lo retuvo hasta las 10:57:56; el
+    # watchdog solo esperaba a que el proceso terminase.
+    # Sin -Kill solo observa: Report recibe "parado hace N s" y, al volver el
+    # latido, cuanto duro. Asi se mide antes de matar a nadie: un daemon que
+    # graba bien no puede morir por un paron legitimo (Whisper con el equipo
+    # cargado, paginacion).
+    # Devuelve Result = 'exited' o 'hung', y Age (segundos sin latir).
+    param(
+        [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory = $true)][string]$Heartbeat,
+        [Parameter(Mandatory = $true)][datetime]$StartTime,
+        [int]$HangSeconds = 60,
+        [int]$PollMs = 5000,
+        [switch]$Kill,
+        [scriptblock]$Report = { param($msg) }
+    )
+    $lastCheck = Get-Date
+    $graceUntil = $StartTime
+    $stale = $false
+    $maxAge = 0
+    while (-not $Process.WaitForExit($PollMs)) {
+        $now = Get-Date
+        if (($now - $lastCheck).TotalMilliseconds -gt ($PollMs * 4)) {
+            $graceUntil = $now.AddSeconds($HangSeconds)     # vuelta de una suspension
+        }
+        $lastCheck = $now
+        if ($now -lt $graceUntil) { continue }
+        $item = Get-Item -LiteralPath $Heartbeat -ErrorAction SilentlyContinue
+        if (-not $item -or $item.LastWriteTime -le $StartTime) { continue }
+        $age = ($now - $item.LastWriteTime).TotalSeconds
+        if ($age -gt $HangSeconds) {
+            if ($Kill) {
+                & taskkill.exe /T /F /PID $Process.Id 2>&1 | Out-Null
+                $null = $Process.WaitForExit(15000)
+                return [pscustomobject]@{ Result = 'hung'; Age = [int]$age }
+            }
+            if (-not $stale) {
+                & $Report "Latido del daemon parado hace $([int]$age)s (modo observacion: no se mata)"
+                $stale = $true
+            }
+            $maxAge = [Math]::Max($maxAge, [int]$age)
+        } elseif ($stale) {
+            & $Report "Latido del daemon recuperado: estuvo parado unos $maxAge s"
+            $stale = $false
+            $maxAge = 0
+        }
+    }
+    return [pscustomobject]@{ Result = 'exited'; Age = 0 }
+}
+
+
 function Read-TRPipelineJobs {
     # Una lectura de lo que hay en marcha. Un fichero a medio escribir (el
     # daemon lo trunca y lo reescribe) cuenta como vacio; lo tapa la segunda
