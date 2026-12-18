@@ -139,18 +139,12 @@ def _run(scenario: str, mode: str = 'days', arg: str = '') -> dict:
     return json.loads(r.stdout.strip())
 
 
-def test_cada_reunion_lleva_la_etiqueta_de_su_proyecto():
+def test_la_lista_por_dias_no_muestra_la_etiqueta_del_proyecto():
+    """Decision de Ines (18/12/2026): la etiqueta de proyecto bajo cada titulo
+    de la lista por dias quedaba fea y se quito (_meetingItemHtml ya no la pinta).
+    _projectTagHtml y el filtro siguen en el codigo, sin entrada desde la lista."""
     out = _run('etiquetas')
-    por_nombre = {x['name']: x for x in out['tags']}
-    assert [x['name'] for x in out['tags']] == ['Zeta', 'Alfa ?', 'no_project_label', 'Viejo', 'borrado', 'Zeta']
-    assert por_nombre['Zeta']['cls'] == '' and por_nombre['Zeta']['tip'] == 'tag_filter_tip'
-    assert por_nombre['Alfa ?']['cls'] == 'guess', \
-        "una suposicion del titulo se distingue: no se archiva hasta confirmarla"
-    assert por_nombre['Alfa ?']['tip'] == 'tag_guess_tip · tag_filter_tip', "y sigue diciendo que filtra"
-    assert por_nombre['no_project_label']['cls'] == 'none' and por_nombre['no_project_label']['pid'] == 'none'
-    assert por_nombre['Viejo']['cls'] == 'finished'
-    assert por_nombre['borrado']['cls'] == 'deleted'
-    assert por_nombre['borrado']['tip'] == 'tag_deleted_tip · tag_filter_tip'
+    assert out['tags'] == []
     assert out['chip']['hidden'], "sin filtro no hay aviso encima de la lista"
 
 

@@ -1736,7 +1736,6 @@ function _meetingItemHtml(m) {
       <div class="meeting-time">${m.time || ''}</div>
       <div class="meeting-info">
         <div class="meeting-title">${escHtml(m.title)}</div>
-        ${allProjects.length ? _projectTagHtml(m) : ''}
       </div>
     </div>`;
 }
