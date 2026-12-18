@@ -139,12 +139,11 @@ def _popup_guard_s() -> float:
     return POPUP_TIMEOUT + _POPUP_GUARD_EXTRA_S
 
 
-CRASH_LOG = PROJECT_DIR / 'crash.log'
 _CRASH_LOG_MAX_BYTES = 5 * 1024 * 1024
 _crash_log_file = None      # abierto mientras viva el proceso: faulthandler escribe en el
 
 
-def _enable_crash_log(path: Path = CRASH_LOG) -> bool:
+def _enable_crash_log(path: Path | None = None) -> bool:
     """Si el proceso se rompe en codigo nativo, faulthandler deja en `path` la
     pila de Python de cada hilo. EL CASO (18/12/2026): Noted murio en ntdll al
     reabrir el microfono y en noted.log no quedo ni una linea que dijera donde.
@@ -154,6 +153,7 @@ def _enable_crash_log(path: Path = CRASH_LOG) -> bool:
     si pasa de _CRASH_LOG_MAX_BYTES."""
     global _crash_log_file
     import faulthandler
+    path = path or PROJECT_DIR / 'crash.log'    # al llamar: los tests redirigen PROJECT_DIR
     try:
         grande = path.exists() and path.stat().st_size > _CRASH_LOG_MAX_BYTES
         _crash_log_file = open(path, 'w' if grande else 'a', encoding='utf-8')

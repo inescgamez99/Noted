@@ -19,6 +19,9 @@ import main
 
 pytestmark = pytest.mark.unit
 
+# La funcion real: conftest la sustituye en todos los tests (sin_crash_log).
+REAL_ENABLE = main._enable_crash_log
+
 
 @pytest.fixture
 def faulthandler_de_pytest():
@@ -35,7 +38,7 @@ def faulthandler_de_pytest():
 
 def test_se_activa_y_apunta_el_arranque(tmp_path, faulthandler_de_pytest):
     log = tmp_path / 'crash.log'
-    assert main._enable_crash_log(log)
+    assert REAL_ENABLE(log)
     assert faulthandler.is_enabled()
     assert 'arranque' in log.read_text(encoding='utf-8')
 
@@ -44,13 +47,20 @@ def test_un_crash_log_grande_se_vacia_al_arrancar(tmp_path, faulthandler_de_pyte
     log = tmp_path / 'crash.log'
     monkeypatch.setattr(main, '_CRASH_LOG_MAX_BYTES', 1000)
     log.write_text('x' * 2000, encoding='utf-8')
-    assert main._enable_crash_log(log)
+    assert REAL_ENABLE(log)
     texto = log.read_text(encoding='utf-8')
     assert 'xxx' not in texto and 'arranque' in texto
 
 
+def test_sin_ruta_va_a_la_carpeta_de_noted_de_ese_momento(tr_dirs, faulthandler_de_pytest):
+    """La ruta se calcula al llamar: con una por defecto fijada al importar, los
+    tests que arrancan main.main() escribian crash.log en el repo."""
+    assert REAL_ENABLE()
+    assert (tr_dirs / 'crash.log').exists()
+
+
 def test_si_no_se_puede_abrir_noted_arranca_igual(tmp_path, faulthandler_de_pytest):
-    assert main._enable_crash_log(tmp_path / 'no-existe' / 'crash.log') is False
+    assert REAL_ENABLE(tmp_path / 'no-existe' / 'crash.log') is False
 
 
 def test_main_lo_activa_al_arrancar():
