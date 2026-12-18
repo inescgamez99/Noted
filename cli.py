@@ -156,6 +156,32 @@ def minutes_cmd(transcript_file):
         os.startfile(str(minutes_path))
 
 
+@cli.command('brain-backfill')
+@click.option('--project', 'project_id', required=True, help='id del proyecto (projects.json), p. ej. sandoz')
+@click.option('--dry-run', is_flag=True, help='No escribe nada: solo cuenta y lista lo que haria.')
+def brain_backfill_cmd(project_id, dry_run):
+    """Exporta al vault (brain_dir) las reuniones ya existentes de un proyecto."""
+    import brain_exporter
+    rep = brain_exporter.backfill(project_id, dry_run=dry_run)
+    if rep['error']:
+        click.echo(f"Error: {rep['error']}")
+        sys.exit(1)
+    click.echo(f"Destino: {rep['dest']}")
+    for m in rep['meetings']:
+        marca = {'written': 'NUEVA/CAMBIA' if dry_run else 'escrita', 'unchanged': 'igual'}.get(m['status'], m['status'])
+        click.echo(f"  [{marca}] {m['stem']}  {m['title']}")
+    for s in rep['skipped']:
+        click.echo(f"  [saltada] {s['stem']}: {s['reason']}")
+    n = len(rep['meetings'])
+    if dry_run:
+        click.echo(f"\nEn seco: {n} reuniones, {rep['would_write']} se escribirian "
+                   f"({rep['bytes'] / 1024:.0f} KB en total), {rep['unchanged']} ya estan igual, "
+                   f"{len(rep['skipped'])} saltadas. No se ha escrito nada.")
+    else:
+        click.echo(f"\n{rep['written']} escritas, {rep['unchanged']} sin cambios, "
+                   f"{len(rep['skipped'])} saltadas.")
+
+
 # Registrar con nombre correcto en CLI
 cli.add_command(transcribe_cmd, name='transcribe')
 
