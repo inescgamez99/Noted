@@ -1366,7 +1366,16 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
     langs = Counter(r.get('lang') for name in kept for r in kept[name] if r.get('lang') and r['segments'])
     locked = read_status(wav).get('lang')
     lang = locked or (langs.most_common(1)[0][0] if langs else None)
-    rest = sum(b - a for _n, _p, a, b in todo)
+    # El idioma de las minutas es el que mas se hablo, no el del arranque: el fijado
+    # se hace con los primeros minutos (saludos, charla) y la reunion puede seguir en
+    # otro. 18/12/2026: se fijo 'es' con la charla del principio, la pista paso a 'en'
+    # a los 3 min y las minutas de una reunion casi toda en ingles salieron en español.
+    spoken = Counter()
+    for name in kept:
+        for r in kept[name]:
+            if r.get('lang') and r['segments']:
+                spoken[r['lang']] += len(r['segments'])
+    rest =sum(b - a for _n, _p, a, b in todo)
     by_track = {name: _segments(kept[name]) for name, _path in tracks}
     log.info(f"live: cerrando {wav.name}; aprovechado {covered / SR:.0f}s, "
              f"queda por transcribir {rest / SR:.0f}s")
@@ -1430,6 +1439,8 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
                         _append_record(wav, {'track': name, 'start_frame': pos, 'end_frame': end,
                                              'segments': new, 'lang': cur, 'model': model_name})
                         by_track[name] += [(t, txt) for t, txt in new]
+                        if cur and new:
+                            spoken[cur] += len(new)
                         done += end - pos
                         pos = end
                         if on_progress:
@@ -1437,6 +1448,8 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
         finally:
             transcriber._release_model()
     marker.unlink(missing_ok=True)
+    if spoken:
+        lang = spoken.most_common(1)[0][0]
     return render(by_track, labelled=use_loop), (lang or 'es')
 
 
