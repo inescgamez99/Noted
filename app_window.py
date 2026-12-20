@@ -1813,14 +1813,6 @@ class AppAPI:
 
         stem = md_path.stem
 
-        # El proyecto de la reunion, ANTES de mover su _actions.json a la papelera:
-        # su nota en el vault compartido se quita al final.
-        try:
-            from project_exporter import get_meeting_project
-            brain_project = get_meeting_project(md_path)
-        except Exception:
-            brain_project = None
-
         trash_root = MINUTES_DIR.parent / 'trash'
 
         trash_dir = trash_root / stem
@@ -1928,13 +1920,6 @@ class AppAPI:
             }, ensure_ascii=False, indent=2), encoding='utf-8')
 
             log.info(f"delete_meeting (papelera): {stem} → {trash_dir.name} ({len(files_meta)} ficheros)")
-
-            # Una reunion borrada no se queda en una carpeta que ve todo el equipo.
-            try:
-                from brain_exporter import remove_from_brain
-                remove_from_brain(md_path, brain_project)
-            except Exception as e:
-                log.warning(f"delete_meeting brain: {e}")
 
             return True
 
@@ -2199,19 +2184,6 @@ class AppAPI:
                                      f"'{previous.get('name') or previous.get('id')}'")
                     except Exception as e:
                         log.warning(f"set_meeting_project copias: {e}")
-                    # Y su nota en el vault compartido del proyecto viejo (brain).
-                    try:
-                        from brain_exporter import remove_from_brain
-                        remove_from_brain(Path(path), previous)
-                    except Exception as e:
-                        log.warning(f"set_meeting_project brain: {e}")
-
-                # La nota en el vault del proyecto nuevo, si lo tiene (brain_dir).
-                try:
-                    from brain_exporter import export_to_brain
-                    export_to_brain(Path(path))
-                except Exception as e:
-                    log.warning(f"set_meeting_project brain (nuevo): {e}")
 
             return ok
 

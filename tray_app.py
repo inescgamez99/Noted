@@ -1978,14 +1978,6 @@ class TrayApp:
                     log.info(f"Exportado a carpeta de proyecto: {minutes_path.stem}")
             except Exception as e:
                 log.warning(f"project_exporter on_done: {e}")
-            # La nota (nunca el transcript) en el vault compartido del proyecto, si
-            # tiene brain_dir. Idempotente: un reintento de minutas la actualiza.
-            try:
-                from brain_exporter import export_to_brain
-                if export_to_brain(minutes_path):
-                    log.info(f"Nota en el brain del proyecto: {minutes_path.stem}")
-            except Exception as e:
-                log.warning(f"brain_exporter on_done: {e}")
             # Un reintento no abre el panel: llega en cualquier momento, quiza
             # compartiendo pantalla en una llamada con otro cliente.
             if retry_md is None:
