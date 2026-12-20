@@ -1,6 +1,7 @@
 import glob
 import json
 import logging
+import os
 import queue
 import re
 import shutil
@@ -232,6 +233,13 @@ log = logging.getLogger(__name__)
 
 # Cada cuanto se mira el disco mientras se graba (ver disk_guard).
 DISK_CHECK_EVERY_S = 20.0
+# Tras una caida grabando, durante cuanto tiempo se ofrece seguir la grabacion si
+# se vuelve a la misma reunion (TrayApp.resume_candidate), y cuanto se espera, al
+# seguirla, a que lo grabado antes este recuperado y en la cola (join_resumed):
+# poco, porque mientras tanto no se graba. Recuperar tarda unos segundos (la
+# espera de _recover_pending y convertir los .part); el aviso dura 30.
+RESUME_WINDOW_S = 15 * 60
+RESUME_RECOVERY_WAIT_S = 5.0
 # El nombre de la reunion de una grabacion sin nombre (_note_teams_title): cada
 # cuanto se busca la ventana de la reunion (la primera vez; luego el doble cada
 # vez, hasta el maximo), y, sin UI Automation, cuanto se espera antes de quedarse
@@ -360,6 +368,14 @@ class TrayApp:
         self._yield_seq = 0
         # stem -> reintentos de sus minutas en este arranque (_retry_pending_minutes).
         self._pending_retries: dict[str, int] = {}
+        # La grabacion que corto una caida del daemon, para seguirla si se vuelve
+        # a la misma reunion (resume_candidate). Se busca antes de que una
+        # grabacion nueva reescriba .recording_active y de que _recover_pending
+        # convierta (y borre) sus .part.
+        self._resume: dict | None = self._find_cut_recording() if self._died_recording() else None
+        self._maybe_resume = self._resume is not None
+        self._recovery_done = threading.Event()
+        self._recovered_queued: frozenset[str] = frozenset()
 
         threading.Thread(target=self._pipeline_loop, daemon=True, name='PipelineWorker').start()
         threading.Thread(target=self._mic_poller, daemon=True, name='MicStatusPoller').start()
@@ -2232,7 +2248,154 @@ class TrayApp:
                                     'lang': lang, 'key': '', 'awaiting': False, 'finalized': False,
                                     'timer': None, 'last_at': time.time(), 'pending_md': md})
 
+    # ── Seguir la grabacion que corto una caida ───────────────────────────────
+
+    # Por defecto (__init__ los fija por instancia): nada que seguir.
+    _maybe_resume = False
+    _resume = None
+    _recovery_done = threading.Event()
+    _recovered_queued: frozenset = frozenset()
+
+    @staticmethod
+    def _died_recording() -> bool:
+        """.recording_active sigue ahi con el PID de un proceso que ya no es un
+        Python vivo: el daemon anterior murio grabando (nadie lo quita al
+        arrancar; una grabacion nueva lo reescribe)."""
+        try:
+            pid = int((PROJECT_DIR / '.recording_active').read_text(encoding='utf-8').strip())
+        except (OSError, ValueError):
+            return False
+        if pid == os.getpid():
+            return False
+        try:
+            import psutil
+            return 'python' not in psutil.Process(pid).name().lower()
+        except Exception:
+            return True             # no existe: murio
+
+    def _find_cut_recording(self) -> dict | None:
+        """La grabacion que se cortaba, por sus .part, antes de recuperarlos. Nunca
+        lanza: corre en __init__."""
+        try:
+            return self._cut_recording(*self._parts_before_recovery())
+        except Exception as e:
+            log.warning(f"No se pudo buscar la grabacion que corto la caida: {e}")
+            return None
+
+    def _cut_recording(self, part_mtimes: dict, stopped: set) -> dict | None:
+        """De los .part que dejo la caida, la grabacion que se cortaba: la escrita
+        por ultima vez, de las que no se habian parado (las paradas se cayeron
+        mientras se guardaban: <stem>.stopped, audio_recorder.stop). Solo si se
+        escribio hace menos de RESUME_WINDOW_S y se sabe el nombre de su reunion
+        (el del fichero o su .title): sin nombre no se puede comprobar que se
+        vuelva a la misma. 'wav' es donde la dejara _recover_pending."""
+        stems = [stem for stem in part_mtimes if stem not in stopped]
+        if not stems:
+            return None
+        stem = max(stems, key=lambda st: part_mtimes[st])
+        cut = part_mtimes[stem]
+        wav = RECORDINGS_DIR / f'{stem}.wav'
+        name = self._recording_meeting_name(wav)
+        if not name or time.time() - cut > RESUME_WINDOW_S:
+            return None
+        log.info(f"Noted se cayo grabando «{name}»: si se vuelve a esa reunion antes de las "
+                 f"{time.strftime('%H:%M', time.localtime(cut + RESUME_WINDOW_S))}, "
+                 f"se ofrece seguir")
+        return {'wav': wav, 'name': name, 'deadline': cut + RESUME_WINDOW_S}
+
+    def resume_candidate(self, call_name: str | None = None) -> dict | None:
+        """La grabacion que corto una caida, si su reunion esta abierta ahora
+        (teams_detector.meeting_open: la ventana con el boton de salir lleva su
+        nombre, o la reunion esta minimizada porque se presenta) y no ha pasado
+        RESUME_WINDOW_S. Minimizada no basta si la llamada que ve el detector
+        (call_name) tiene otro nombre de reunion: puede ser la ventana que Teams
+        deja al salir, o el chat de la reunion, mientras se presenta en otra. main ofrece entonces seguirla con un aviso que, sin
+        respuesta, sigue: esa reunion ya tenia permiso para grabarse (el aviso
+        normal, sin respuesta, no graba: 19/10/2026). EL CASO (18/12/2026): Noted
+        se cayo en plena llamada; al volver preguntaba de nuevo y, sin respuesta en
+        30 s, no grababa. No la toma (claim_resume)."""
+        if not self._maybe_resume:
+            return None
+        cand = self._resume
+        if not cand or time.time() > cand['deadline']:
+            return None
+        import teams_detector
+        how = teams_detector.meeting_open(cand['name'])
+        if how == 'minimized' and call_name and self._is_meeting_title(call_name) \
+                and not teams_detector._same_name(call_name, cand['name']):
+            how = None
+        if not how:
+            log.info(f"La reunion que corto la caida («{cand['name']}») no es la abierta: "
+                     f"se pregunta como siempre")
+            return None
+        return cand
+
+    def claim_resume(self, cand: dict | None) -> dict | None:
+        """Solo decide la primera llamada que se avisa tras reiniciar: devuelve cand
+        si aun es la grabacion cortada, y en cualquier caso la olvida. Mas tarde,
+        el mismo nombre puede ser otra sesion de una reunion que se repite, y un
+        "No" tiene que valer para toda la llamada."""
+        with self._session_lock:
+            took = cand is not None and cand is self._resume and self._maybe_resume
+            self._resume = None
+            self._maybe_resume = False
+        return cand if took else None
+
+    def release_resume(self, cand: dict) -> None:
+        """El aviso de seguir no llego a salir y se va a reintentar: la grabacion
+        cortada vuelve a esperar al reintento."""
+        with self._session_lock:
+            self._resume, self._maybe_resume = cand, True
+
+    def join_resumed(self, cand: dict) -> bool:
+        """Al seguir: la parte recuperada pasa a ser la sesion a la que se une la
+        nueva grabacion. Solo si se recupero y esta en la cola para transcribirse
+        (_recover_pending; se espera como mucho RESUME_RECOVERY_WAIT_S) y sus
+        minutas no se han cerrado: si no, unirle otra parte la dejaria esperando
+        una transcripcion que no va a llegar. Entonces la nueva va en sus propias
+        minutas (False)."""
+        if not self._recovery_done.wait(RESUME_RECOVERY_WAIT_S):
+            log.warning("Lo grabado antes de la caida aun se esta recuperando: "
+                        "lo nuevo va en sus propias minutas")
+            return False
+        wav = cand['wav']
+        with self._session_lock:
+            sess = self._session
+            if sess and wav.stem in sess.get('transcripts', {}):
+                return not sess.get('finalized')
+            if (wav.stem not in self._recovered_queued or not wav.exists()
+                    or (RECORDINGS_DIR / 'processed' / wav.name).exists()):
+                return False
+            self._register_part_recorded(wav)
+        return True
+
+    @staticmethod
+    def _parts_before_recovery() -> tuple[dict, set]:
+        """Antes de recuperar los .part (al convertirlos se borran): cuando se
+        escribio por ultima vez cada grabacion, por la mas reciente de sus dos
+        pistas (con el micro caido solo avanza la del sistema), y cuales se habian
+        parado ya. Un fichero que desaparece entretanto no impide el resto."""
+        mtimes: dict[str, float] = {}
+        for p in RECORDINGS_DIR.glob('*.part'):
+            if not p.name.endswith(('.mic.part', '.loop.part')):
+                continue
+            stem = p.name.rsplit('.', 2)[0]
+            try:
+                mtimes[stem] = max(mtimes.get(stem, 0.0), p.stat().st_mtime)
+            except OSError:
+                continue
+        stopped = {p.stem for p in RECORDINGS_DIR.glob('*.stopped')}
+        return mtimes, stopped
+
     def _recover_pending(self):
+        try:
+            self._recover_and_queue()
+        finally:
+            # join_resumed lo espera: lo recuperado ya esta en la cola.
+            self._recovery_done.set()
+        self._refresh_disk_reserve()
+
+    def _recover_and_queue(self):
         time.sleep(3)
         # Primero los .part que un cierre del daemon dejo sin convertir en WAV:
         # asi entran en la cola como cualquier otra grabacion pendiente.
@@ -2263,7 +2426,7 @@ class TrayApp:
             log.info(f"{len(pending)} grabacion(es) pendiente(s) de procesar: se reanudan")
             for wav in pending:
                 self._pipeline_queue.put(wav)
-        self._refresh_disk_reserve()
+        self._recovered_queued = frozenset(w.stem for w in pending)
 
     # 'Grabar ahora' y 'Parar' son dos opciones y cada una hace solo lo suyo: el
     # menu se pinta antes del clic, y si entretanto la grabacion empezo o paro, una

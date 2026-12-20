@@ -25,14 +25,16 @@ class RecordingPopup:
     """Aviso de reunion detectada. Sin respuesta en `timeout` segundos cuenta
     como "No" (decision de Felipe, 19/10/2026: con clientes hace falta su
     permiso para grabar). on_alt, si se da, añade un tercer boton: grabar con el
-    transcript en vivo."""
+    transcript en vivo. timeout_yes: sin respuesta cuenta como "Si"; solo para
+    seguir una grabacion que ya tenia permiso (Noted se cayo grabandola)."""
 
     def __init__(self, on_yes=None, on_no=None, timeout=POPUP_TIMEOUT,
                  title=None, subtitle=None, yes_label=None, no_label=None,
-                 on_alt=None, alt_label=None):
+                 on_alt=None, alt_label=None, timeout_yes=False):
         self._on_yes = on_yes
         self._on_no  = on_no
         self._on_alt = on_alt
+        self._timeout_yes = timeout_yes
         self._alt_label = alt_label
         self._timeout = timeout
         self._answered = False
@@ -109,7 +111,7 @@ class RecordingPopup:
         if self._countdown_var:
             self._countdown_var.set(f"({self._remaining}s)")
         if self._remaining <= 0:
-            self._no()
+            (self._yes if self._timeout_yes else self._no)()
         else:
             self._top.after(1000, self._tick)
 
