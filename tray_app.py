@@ -2309,11 +2309,12 @@ class TrayApp:
         nombre, o la reunion esta minimizada porque se presenta) y no ha pasado
         RESUME_WINDOW_S. Minimizada no basta si la llamada que ve el detector
         (call_name) tiene otro nombre de reunion: puede ser la ventana que Teams
-        deja al salir, o el chat de la reunion, mientras se presenta en otra. main ofrece entonces seguirla con un aviso que, sin
-        respuesta, sigue: esa reunion ya tenia permiso para grabarse (el aviso
-        normal, sin respuesta, no graba: 19/10/2026). EL CASO (18/12/2026): Noted
-        se cayo en plena llamada; al volver preguntaba de nuevo y, sin respuesta en
-        30 s, no grababa. No la toma (claim_resume)."""
+        deja al salir, o el chat de la reunion, mientras se presenta en otra.
+        main ofrece entonces seguirla con un aviso que, sin respuesta, sigue: esa
+        reunion ya tenia permiso para grabarse (el aviso normal, sin respuesta, no
+        graba: 19/10/2026). EL CASO (18/12/2026): Noted se cayo en plena llamada;
+        al volver preguntaba de nuevo y, sin respuesta en 30 s, no grababa. No la
+        toma (claim_resume)."""
         if not self._maybe_resume:
             return None
         cand = self._resume
