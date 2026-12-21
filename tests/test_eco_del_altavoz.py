@@ -40,6 +40,31 @@ def test_una_frase_corta_solo_es_eco_si_coincide_entera():
     assert tr._drop_mic_echo([(30.2, 31.0, 'claro')], OTROS)[1] == 0
 
 
+@pytest.mark.parametrize('respuesta, dijeron, eco', [
+    ('No.', 'bueno, nosotros lo vemos el lunes', 0),
+    ('Sí.', 'así es, lo cerramos esta semana', 0),
+    ('Ok.', 'look at the numbers first', 0),
+    ('De acuerdo.', 'de acuerdo con el contrato no entra', 1),
+], ids=['no-en-bueno', 'si-en-asi', 'ok-en-look', 'frase-entera-dentro'])
+def test_una_respuesta_corta_solo_es_eco_si_va_en_palabras_enteras(respuesta, dijeron, eco):
+    """Como subcadena, el "no" de quien graba era eco de "bueno": se borraban sus
+    respuestas cortas si alguien hablaba a menos de 2 s."""
+    assert tr._drop_mic_echo([(10.5, 11.0, respuesta)], [(10.0, 13.0, dijeron)])[1] == eco
+
+
+def test_la_respuesta_corta_que_si_dijeron_los_demas_es_eco():
+    assert tr._drop_mic_echo([(30.2, 30.6, 'No.')], [(30.0, 31.0, 'no, eso no')])[1] == 1
+
+
+def test_con_dos_palabras_largas_hace_falta_la_frase_entera():
+    """Con dos palabras basta que se repitan sueltas en lo que dicen los demas para
+    pasar del 60 %: una confirmacion ("perfecto, gracias") no es eco de un "gracias
+    por todo, perfecto"."""
+    otros = [(10.0, 14.0, 'gracias por todo, perfecto, nos vemos')]
+    assert tr._drop_mic_echo([(11.0, 12.0, 'Perfecto, gracias.')], otros)[1] == 0
+    assert tr._drop_mic_echo([(11.0, 12.0, 'Gracias por todo.')], otros)[1] == 1
+
+
 def test_las_palabras_cortas_no_cuentan_para_decidir():
     """'de', 'que', 'el' coinciden entre frases distintas."""
     micro = [(51.0, 54.0, 'que no es lo de antes ni lo de hoy')]
