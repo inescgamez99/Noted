@@ -112,6 +112,8 @@ Y un caso **sin costura**: `outlook_sender._build_email_html` lee
 |---|---|
 | `tr_dirs` (autouse) | Redirige todas las rutas de la app a `tmp_path` y devuelve la raíz |
 | `live_spawns` (autouse) | Ningún test lanza el proceso de transcripción en vivo: `set_recording(True)` lo lanzaría y cargaría Whisper. Devuelve las rutas con que se pidió lanzar. El `spawn` real está en `conftest.REAL_LIVE_SPAWN` |
+| `sin_panel_de_verdad` (autouse, de sesión) | Ningún test abre el panel: `open_app` lanzaría `app_window.py`, que escribe `tasks.json` y `buckets.json` en la raíz del repo. De sesión porque quien lo llama puede ser un hilo que sobrevive a su test. El real está en `conftest.REAL_OPEN_APP` |
+| `sin_temporizadores_colgados` (autouse) | Al acabar cada test se cancelan los `threading.Timer` que arrancó: el cierre de la reunión (`_schedule_finalize`, 90 s) saltaba en mitad de otro test |
 | `tray_factory` / `tray` | `TrayApp` sin arrancar hilos |
 | `wav_factory` | WAV sintético de la duración y sample rate que pidas |
 | `fake_whisper_model` | Modelo falso con la forma de faster-whisper (generador perezoso) |

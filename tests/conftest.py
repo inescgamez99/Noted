@@ -232,6 +232,58 @@ def live_spawns(monkeypatch):
     return calls
 
 
+# El open_app de verdad, para los tests que lo prueban a el.
+import app_window as _app_window_mod  # noqa: E402
+
+REAL_OPEN_APP = _app_window_mod.open_app
+
+
+@pytest.fixture(scope='session', autouse=True)
+def sin_panel_de_verdad():
+    """Ningun test abre el panel de verdad.
+
+    Al terminar unas minutas, el cierre de la reunion llama a app_window.open_app,
+    que lanza app_window.py como otro proceso: una ventana en pantalla adonde las
+    costuras de tr_dirs no llegan, asi que escribe tasks.json y buckets.json en la
+    raiz del repo. El 20/12/2026 paso tres veces en pasadas de la suite.
+
+    De sesion, y no con el monkeypatch de cada test, porque quien lo llama puede
+    ser un hilo que sobrevive a su test: entre el teardown de uno y el setup del
+    siguiente, el monkeypatch ya habria devuelto el open_app real. Los tests que
+    quieren ver que se pidio abrir lo parchean ellos; el real esta en
+    conftest.REAL_OPEN_APP.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_app_window_mod, 'open_app', lambda initial_path=None, focus=True: None)
+        yield
+
+
+# La clase de verdad: varios tests ponen un doble en threading.Timer (que es el
+# mismo modulo para todos) y el teardown de abajo corre con ese doble puesto.
+_REAL_TIMER = threading.Timer
+
+
+@pytest.fixture(autouse=True)
+def sin_temporizadores_colgados(monkeypatch):
+    """Ningun threading.Timer sobrevive al test que lo arranco.
+
+    _schedule_finalize programa el cierre de la reunion con un Timer de verdad
+    (_MERGE_GRACE, 90 s). Un test que lo dejaba en marcha lo veia saltar minuto y
+    medio despues en mitad de OTRO test: el cierre corria con las rutas de ese
+    otro test, pedia las minutas al claude de la maquina y abria el panel
+    (20/12/2026). Al acabar cada test se cancelan los Timers que arranco y se
+    espera a los que ya estaban corriendo. Pide monkeypatch para que esto pase
+    ANTES de que el monkeypatch devuelva las rutas reales.
+    """
+    antes = set(threading.enumerate())
+    yield
+    nuevos = [t for t in threading.enumerate() if isinstance(t, _REAL_TIMER) and t not in antes]
+    for t in nuevos:
+        t.cancel()
+    for t in nuevos:
+        t.join(5)
+
+
 @pytest.fixture(autouse=True)
 def sin_outlook_de_verdad(monkeypatch):
     """Ningun test habla con el Outlook de la maquina.
