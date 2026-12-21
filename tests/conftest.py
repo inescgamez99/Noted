@@ -253,12 +253,43 @@ def sin_outlook_de_verdad(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_ui_automation_de_verdad(monkeypatch):
+    """Ningun test pregunta por UI Automation a las ventanas de Teams de quien corre
+    la suite: buscar la ventana de la reunion (teams_detector) lo hace en cada
+    captura y mientras se graba. Sin cliente, se busca por el nombre. Los tests del
+    boton de salir ponen un doble."""
+    import teams_detector
+
+    def sin_uia():
+        raise OSError('UI Automation no disponible en los tests')
+
+    monkeypatch.setattr(teams_detector, '_uia_client', sin_uia)
+    # Ni mira si quien corre la suite esta presentando (shared_area): con Teams
+    # compartiendo, cada "Capturar" de los tests iria por ahi. Los tests de
+    # presentar ponen un doble.
+    monkeypatch.setattr(teams_detector, '_teams_family_pids', lambda: set())
+
+
+@pytest.fixture(autouse=True)
 def sin_claude_de_verdad(monkeypatch):
     """Ningun test pregunta al claude de la maquina si tiene sesion (`claude
     auth status`, al fallar unas minutas): la respuesta dependeria de quien
     corre la suite. Los tests de claude_problem usan la funcion real."""
     import minutes_generator
     monkeypatch.setattr(minutes_generator, 'claude_problem', lambda: None)
+    # Ni analiza capturas con el claude de la maquina (screenshot_analysis):
+    # los tests que lo prueban ponen su propia respuesta.
+    import screenshot_analysis
+    monkeypatch.setattr(screenshot_analysis, '_ask_claude', lambda *_a: None)
+
+
+@pytest.fixture(autouse=True)
+def sin_cambiar_la_prioridad(monkeypatch):
+    """Ningun test cambia la prioridad del proceso: win_power la sube al transcribir
+    una reunion, y en un test seria la de pytest, que se lanza en BelowNormal para
+    no quitarle CPU a Noted. test_prioridad_transcripcion lo prueba con un doble."""
+    import win_power
+    monkeypatch.setattr(win_power, '_WINDOWS', False)
 
 
 @pytest.fixture(autouse=True)

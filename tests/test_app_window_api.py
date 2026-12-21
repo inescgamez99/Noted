@@ -147,6 +147,27 @@ def test_un_fichero_inexistente_tambien_cae_a_espanol(tr_dirs):
     assert aw._detect_notes_language(aw.MINUTES_DIR / 'no.md') == 'es'
 
 
+# REGRESION (20/11/2026, Ricardo): con la sesion de Claude caducada quedaron minutas
+# minimas (sin palabras clave); «Generar minutas completas» las miro, no encontro
+# ninguna y las regenero en espanol aunque la reunion fue en ingles.
+@pytest.mark.parametrize('carpeta', ['minutes', 'processed', 'recordings'])
+def test_el_idioma_real_de_la_reunion_gana_al_texto_de_las_notas(tr_dirs, carpeta):
+    md = aw.MINUTES_DIR / '20261120_0946_Reunion.md'
+    md.write_text('## Resumen\n\nsin palabras clave\n', encoding='utf-8')
+    destino = {'minutes': aw.MINUTES_DIR, 'recordings': aw.RECORDINGS_DIR,
+               'processed': aw.RECORDINGS_DIR / 'processed'}[carpeta]
+    destino.mkdir(exist_ok=True)
+    (destino / '20261120_0946_Reunion_transcript.lang').write_text('en')
+    assert aw._detect_notes_language(md) == 'en'
+
+
+def test_un_idioma_sin_minutas_propias_cae_a_espanol(tr_dirs):
+    md = aw.MINUTES_DIR / '20261120_0946_Reunion.md'
+    md.write_text('## Meeting minutes\n\nAttendees: x\n', encoding='utf-8')
+    (aw.MINUTES_DIR / '20261120_0946_Reunion_transcript.lang').write_text('ca')
+    assert aw._detect_notes_language(md) == 'es'
+
+
 # ── Ajustes: semantica de fusion ─────────────────────────────────────────
 
 def test_sin_fichero_los_ajustes_traen_el_idioma_por_defecto(api, tr_dirs):
@@ -287,6 +308,19 @@ def test_las_reuniones_vienen_de_mas_nueva_a_mas_vieja(api, dos_reuniones):
     assert titulos.index('Titulo De Dentro') < titulos.index('Sin Titulo Dentro')
 
 
+def test_editar_una_reunion_no_la_cambia_de_sitio(api, dos_reuniones):
+    """Renombrar reescribe el .md (mtime nuevo). El orden es el de la fecha y hora del
+    nombre, no el de la ultima modificacion: si no, la editada saltaba al primer puesto."""
+    import os
+    import time
+    a, b = dos_reuniones
+    os.utime(a, (time.time() - 10_000,) * 2)
+    os.utime(b, (time.time(),) * 2)
+
+    titulos = [m['title'] for m in api.get_meetings()]
+    assert titulos.index('Titulo De Dentro') < titulos.index('Sin Titulo Dentro')
+
+
 def test_una_reunion_sin_acciones_se_marca_como_tal(api, dos_reuniones):
     for m in api.get_meetings():
         assert m['has_actions'] is False
@@ -329,3 +363,77 @@ def test_open_screenshot_abre_solo_capturas_junto_a_sus_minutas(api, tmp_path, m
                    '20261117_1236_Daily_screenshot_09-09.png', '', None]:
         assert api.open_screenshot(str(md), nombre) is False, nombre
     assert abiertas == [str(png)]
+
+
+def test_cambiar_el_proyecto_se_ve_aunque_el_md_no_cambie(api, dos_reuniones):
+    """El proyecto vive en el _actions.json. Si la cache solo mirara la fecha del
+    .md, tras cambiar el proyecto el panel seguiria mostrando el viejo."""
+    import os
+    import time
+    a, _ = dos_reuniones
+    acciones = a.parent / f'{a.stem}_actions.json'
+    acciones.write_text(json.dumps({'project_id': 'gtm', 'actions': []}), encoding='utf-8')
+    assert next(m for m in api.get_meetings() if m['title'] == 'Titulo De Dentro')['project_id'] == 'gtm'
+
+    acciones.write_text(json.dumps({'project_id': 'gsk', 'actions': []}), encoding='utf-8')
+    os.utime(acciones, (time.time() + 5,) * 2)      # mtime distinto aunque el FS sea grueso
+    assert next(m for m in api.get_meetings() if m['title'] == 'Titulo De Dentro')['project_id'] == 'gsk'
+
+
+# ── Descargar notas y transcript (el dialogo "Guardar como" se sustituye) ──
+
+def _reunion(tmp_path):
+    md = tmp_path / '20261215_0903_Onboarding_Core.md'
+    md.write_text('TITULO: Onboarding Core\n\n## Resumen\n\nTexto.\n\n'
+                  '## Acciones Pendientes\n\n| Revisar | Ana |\n', encoding='utf-8')
+    (tmp_path / f'{md.stem}_transcript.txt').write_text(
+        '[00:07] [Guille]: Hola.\n[00:14] [Otros]: Buenas.\n', encoding='utf-8')
+    return md
+
+
+def test_descargar_las_notas_en_md(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    destino = tmp_path / 'salida' / 'notas.md'
+    destino.parent.mkdir()
+    pedido = {}
+    monkeypatch.setattr(aw, '_ask_save_path',
+                        lambda nombre, tipos: pedido.update(nombre=nombre) or destino)
+
+    assert api.export_notes_md(str(md)) == 'ok'
+    assert pedido['nombre'] == f'{md.stem}.md'
+    texto = destino.read_text(encoding='utf-8')
+    assert texto.startswith('# Onboarding Core\n')
+    assert 'Revisar' not in texto
+
+
+def test_cancelar_la_descarga_de_las_notas_no_escribe_nada(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    monkeypatch.setattr(aw, '_ask_save_path', lambda *a: None)
+    antes = set(tmp_path.iterdir())
+
+    assert api.export_notes_md(str(md)) == 'cancelled'
+    assert set(tmp_path.iterdir()) == antes
+
+
+def test_el_transcript_se_propone_en_md_y_sale_formateado(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    destino = tmp_path / 'transcript.md'
+    pedido = {}
+    monkeypatch.setattr(aw, '_ask_save_path',
+                        lambda nombre, tipos: pedido.update(nombre=nombre, tipos=tipos) or destino)
+
+    assert api.export_transcript_file(str(md)) == 'ok'
+    assert pedido['nombre'] == f'{md.stem}_transcript.md'
+    assert pedido['tipos'][0].startswith('Markdown')
+    texto = destino.read_text(encoding='utf-8')
+    assert texto.startswith('# Onboarding Core\n\n*2026-12-15 09:03*\n')
+    assert '**[00:07] Guille:** Hola.\n\n**[00:14] Otros:** Buenas.' in texto
+
+
+def test_el_transcript_en_txt_se_guarda_tal_cual(api, tmp_path, monkeypatch):
+    md = _reunion(tmp_path)
+    destino = tmp_path / 'transcript.txt'
+    monkeypatch.setattr(aw, '_ask_save_path', lambda *a: destino)
+
+    assert api.export_transcript_file(str(md)) == 'ok'
+    assert destino.read_text(encoding='utf-8') == '[00:07] [Guille]: Hola.\n[00:14] [Otros]: Buenas.\n'

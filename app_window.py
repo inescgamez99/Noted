@@ -632,9 +632,19 @@ class AppAPI:
 
         seen_keys: set[tuple] = set()
 
-        for md in sorted(MINUTES_DIR.glob('*.md'), key=lambda p: p.stat().st_mtime, reverse=True):
+        for md in sorted(MINUTES_DIR.glob('*.md'), key=_meeting_order, reverse=True):
 
-            cache_key = (str(md), md.stat().st_mtime)
+            # El proyecto y las pendientes viven en el _actions.json: con solo el
+            # .md en la clave, una reunion reasignada volvia a su seccion vieja
+            # al refrescar la lista.
+            actions_path = md.parent / f"{md.stem}_actions.json"
+
+            try:
+                actions_mtime = actions_path.stat().st_mtime
+            except OSError:
+                actions_mtime = 0
+
+            cache_key = (str(md), md.stat().st_mtime, actions_mtime)
 
             seen_keys.add(cache_key)
 
@@ -652,13 +662,13 @@ class AppAPI:
 
             title = self._title_from_content(md) or meta['title']
 
-            actions_path = md.parent / f"{md.stem}_actions.json"
-
             pending = 0
 
             has_actions = False
 
             project_id = ''
+
+            project_source = ''
 
             if actions_path.exists():
 
@@ -673,6 +683,8 @@ class AppAPI:
                     pending = sum(1 for a in acts if not a.get('executed', False))
 
                     project_id = data.get('project_id', '')
+
+                    project_source = data.get('project_source', '')
 
                 except Exception:
 
@@ -693,6 +705,9 @@ class AppAPI:
                 'pending_count': pending,
 
                 'project_id':    project_id,
+
+                # 'manual' / 'title' / '': lo que "Deshacer" tiene que dejar como estaba.
+                'project_source': project_source,
 
                 'pinned':        _pin_key(md.stem) in pins,
 
@@ -731,17 +746,9 @@ class AppAPI:
 
             # Strip the pending-actions table section (it lives in Gestionar acciones)
 
-            md_text = re.sub(
+            from project_exporter import PENDING_ACTIONS_RE
 
-                r'\n##\s+(Acciones\s+Pendientes|Pending\s+Actions)\b.*?(?=\n##\s|\Z)',
-
-                '',
-
-                md_text,
-
-                flags=re.IGNORECASE | re.DOTALL,
-
-            )
+            md_text = PENDING_ACTIONS_RE.sub('', md_text)
 
             try:
 
@@ -1627,7 +1634,7 @@ class AppAPI:
 
         try:
 
-            from project_exporter import export_to_project_folder, get_meeting_project
+            from project_exporter import export_to_project_folder, get_meeting_project, project_folder
 
             md_path = Path(path)
 
@@ -1637,7 +1644,7 @@ class AppAPI:
 
                 return 'no_project'
 
-            proj_dir = (project.get('directory') or '').strip()
+            proj_dir = project_folder(project)
 
             if not proj_dir:
 
@@ -2139,6 +2146,10 @@ class AppAPI:
         try:
 
             from actions_enricher import set_meeting_project_id
+            from project_exporter import get_meeting_project, remove_from_project_folder
+
+            # El proyecto de antes, para quitar sus copias si cambia.
+            previous = get_meeting_project(Path(path))
 
             ok = set_meeting_project_id(Path(path), project_id)
 
@@ -2162,11 +2173,51 @@ class AppAPI:
 
                     log.warning(f"set_meeting_project sync: {e}")
 
+                # Las copias en la carpeta del proyecto viejo se quitan: si no,
+                # la reunion quedaba en las dos carpetas. Las del nuevo las crea
+                # el panel justo despues (export_to_project).
+                if previous and previous.get('id') != project_id:
+                    try:
+                        n = remove_from_project_folder(Path(path), previous)
+                        if n:
+                            log.info(f"set_meeting_project: {n} copia(s) quitadas de "
+                                     f"'{previous.get('name') or previous.get('id')}'")
+                    except Exception as e:
+                        log.warning(f"set_meeting_project copias: {e}")
+
             return ok
 
         except Exception as e:
 
             log.error(f"set_meeting_project: {e}")
+
+            return False
+
+
+
+    def restore_meeting_project(self, path: str, project_id: str, project_source: str) -> bool:
+
+        """El "Deshacer" del panel: el proyecto como estaba (ver
+        actions_enricher.restore_meeting_project), y su copia en project_docs/
+        donde corresponda."""
+
+        try:
+
+            from actions_enricher import restore_meeting_project
+
+            ok = restore_meeting_project(Path(path), project_id, project_source)
+
+            if ok:
+
+                from project_context import sync_meeting_summary
+
+                sync_meeting_summary(Path(path))
+
+            return ok
+
+        except Exception as e:
+
+            log.error(f"restore_meeting_project: {e}")
 
             return False
 
@@ -3883,41 +3934,48 @@ class AppAPI:
             log.error(f"open_url: {e}")
             return False
 
+    @staticmethod
+    def _transcript_file(md_path: str) -> Path | None:
+        """El transcript de las minutas `md_path`: junto a ellas o, en las reuniones
+        antiguas, en recordings/processed o recordings. Una sola busqueda para leerlo
+        (get_transcript_text) y para dar su ruta (get_transcript_path): asi la ruta
+        copiada es siempre la del texto que se ve."""
+        md = Path(md_path)
+        stem = md.stem
+        transcript = md.parent / f"{stem}_transcript.txt"
+        if transcript.exists():
+            return transcript
+        from config import RECORDINGS_DIR
+        for folder in (RECORDINGS_DIR / 'processed', RECORDINGS_DIR):
+            for ext in ('_transcript.txt', '.txt'):
+                candidate = folder / f"{stem}{ext}"
+                if candidate.exists():
+                    return candidate
+            for lang_candidate in folder.glob(f"{glob.escape(stem)}*.txt"):
+                return lang_candidate
+        return None
+
     def get_transcript_text(self, path: str) -> str:
-
         try:
-
-            md_path = Path(path)
-
-            stem = md_path.stem
-
-            transcript = md_path.parent / f"{stem}_transcript.txt"
-
-            if transcript.exists():
-
-                return transcript.read_text(encoding='utf-8')
-
-            from config import RECORDINGS_DIR
-
-            for folder in (RECORDINGS_DIR / 'processed', RECORDINGS_DIR):
-
-                for ext in ('_transcript.txt', '.txt'):
-
-                    candidate = folder / f"{stem}{ext}"
-
-                    if candidate.exists():
-
-                        return candidate.read_text(encoding='utf-8')
-
-                for lang_candidate in folder.glob(f"{glob.escape(stem)}*.txt"):
-
-                    return lang_candidate.read_text(encoding='utf-8')
-
-            return ''
-
+            found = self._transcript_file(path)
+            return found.read_text(encoding='utf-8') if found else ''
         except Exception:
-
             return ''
+
+    def get_transcript_path(self, path: str) -> str:
+        """La ruta del transcript, para el boton "Copiar ruta": pasarsela a Claude es
+        mas directo que pegarle el texto entero. '' si no hay transcript."""
+        try:
+            found = self._transcript_file(path)
+            return str(found) if found else ''
+        except Exception:
+            return ''
+
+    def get_screenshot_path(self, md_path: str, file_name: str) -> str:
+        """La ruta de una captura de esta reunion (validada por _shot_path), para
+        "Copiar ruta"; '' si el nombre no es una captura suya."""
+        path = self._shot_path(md_path, file_name)
+        return str(path) if path else ''
 
     def get_live_transcript(self, stem: str) -> dict:
         """Transcript en vivo de la grabacion en curso (live_transcriber.py).
@@ -4155,41 +4213,73 @@ class AppAPI:
 
 
 
-        default_name = md_path.stem + '_transcript.txt'
-
         try:
 
-            import webview
+            dest = _ask_save_path(md_path.stem + '_transcript.md',
+                                  ['Markdown (*.md)', 'Text Files (*.txt)', 'All files (*.*)'])
 
-            wins = webview.windows
-
-            if not wins:
-
-                return 'error'
-
-            result = wins[0].create_file_dialog(
-
-                webview.SAVE_DIALOG,
-
-                save_filename=default_name,
-
-                file_types=['Text Files (*.txt)', 'All files (*.*)'],
-
-            )
-
-            if not result:
+            if dest is None:
 
                 return 'cancelled'
 
-            dest = result[0] if isinstance(result, (list, tuple)) else result
+            if dest.suffix.lower() == '.md':
 
-            Path(dest).write_text(transcript_text, encoding='utf-8')
+                from project_exporter import transcript_markdown
+
+                meta = _parse_stem(md_path.stem)
+
+                title = self._title_from_content(md_path) or meta['title']
+
+                transcript_text = transcript_markdown(
+                    transcript_text, title, f"{meta['date']} {meta['time']}".strip())
+
+            dest.write_text(transcript_text, encoding='utf-8')
 
             return 'ok'
 
         except Exception as e:
 
             log.error(f"export_transcript_file: {e}")
+
+            return 'error'
+
+
+
+    def export_notes_md(self, path: str) -> str:
+
+        """Guarda las notas en Markdown, como se ven en la pestaña Notas (sin la
+        sección de acciones pendientes). Devuelve 'ok', 'cancelled',
+        'no_notes' o 'error'."""
+
+        md_path = Path(path)
+
+        try:
+
+            md_text = md_path.read_text(encoding='utf-8')
+
+        except Exception:
+
+            return 'no_notes'
+
+        try:
+
+            dest = _ask_save_path(md_path.stem + '.md', ['Markdown (*.md)', 'All files (*.*)'])
+
+            if dest is None:
+
+                return 'cancelled'
+
+            from project_exporter import notes_markdown
+
+            title = self._title_from_content(md_path) or _parse_stem(md_path.stem)['title']
+
+            dest.write_text(notes_markdown(md_text, title), encoding='utf-8')
+
+            return 'ok'
+
+        except Exception as e:
+
+            log.error(f"export_notes_md: {e}")
 
             return 'error'
 
@@ -4728,7 +4818,7 @@ class AppAPI:
 
         results = []
 
-        for md in sorted(MINUTES_DIR.glob('*.md'), key=lambda p: p.stat().st_mtime, reverse=True):
+        for md in sorted(MINUTES_DIR.glob('*.md'), key=_meeting_order, reverse=True):
 
             try:
 
@@ -4746,6 +4836,8 @@ class AppAPI:
 
                     project_id = ''
 
+                    project_source = ''
+
                     if actions_path.exists():
 
                         try:
@@ -4759,6 +4851,8 @@ class AppAPI:
                             pending = sum(1 for a in acts if not a.get('executed', False))
 
                             project_id = data.get('project_id', '')
+
+                            project_source = data.get('project_source', '')
 
                         except Exception:
 
@@ -4780,6 +4874,9 @@ class AppAPI:
 
                         'project_id':    project_id,
 
+                        # Como en get_meetings: la etiqueta marca "por confirmar".
+                        'project_source': project_source,
+
                     })
 
             except Exception:
@@ -4799,9 +4896,30 @@ class AppAPI:
 
 
 
+def _recorded_language(md_path: Path) -> str:
+    """Idioma real de la reunion (<stem>_transcript.lang, que escribe la transcripcion),
+    o '' si no se encuentra. Vive junto a las minutas, en processed/ o en recordings/."""
+    for folder in (md_path.parent, RECORDINGS_DIR / 'processed', RECORDINGS_DIR):
+        try:
+            lang = (folder / f'{md_path.stem}_transcript.lang').read_text().strip().lower()
+        except OSError:
+            continue
+        if lang:
+            return lang
+    return ''
+
+
 def _detect_notes_language(md_path: Path) -> str:
 
-    """Returns 'es' or 'en' by inspecting the first 600 chars of a minutes file."""
+    """'es' o 'en' (los idiomas que sabe generar el panel).
+
+    Primero el idioma con que se grabo la reunion; solo si no consta, se adivina por las
+    primeras 600 letras de las notas. Adivinar falla con unas minutas minimas (sin sesion de
+    Claude): no traen ninguna palabra clave y salian en espanol aunque la reunion fuera en ingles."""
+
+    recorded = _recorded_language(md_path)
+    if recorded:
+        return 'en' if recorded == 'en' else 'es'
 
     try:
 
@@ -4823,6 +4941,14 @@ def _detect_notes_language(md_path: Path) -> str:
 
 
 
+
+
+def _meeting_order(md: Path) -> tuple:
+    """Orden del listado: fecha y hora del nombre (YYYYMMDD_HHMM); la ultima
+    modificacion solo desempata. Editar o renombrar reescribe el .md y, ordenando
+    por mtime, la reunion editada saltaba al primer puesto del dia."""
+    m = re.match(r'\d{8}_\d{4}', md.stem)
+    return (m.group(0) if m else '', md.stat().st_mtime)
 
 
 def _parse_stem(stem: str) -> dict:
@@ -4848,6 +4974,19 @@ def _parse_stem(stem: str) -> dict:
         }
 
     return {'title': stem, 'date': '', 'time': ''}
+
+
+def _ask_save_path(default_name: str, file_types: list) -> Path | None:
+    """Diálogo "Guardar como" de la ventana del panel. None si se cancela."""
+    import webview
+    wins = webview.windows
+    if not wins:
+        raise RuntimeError('no hay ventana para el diálogo')
+    result = wins[0].create_file_dialog(webview.SAVE_DIALOG, save_filename=default_name,
+                                        file_types=file_types)
+    if not result:
+        return None
+    return Path(result[0] if isinstance(result, (list, tuple)) else result)
 
 
 
@@ -5094,9 +5233,30 @@ def _run_window(initial_path: str = None):
 
 
 
+def _setup_window_logging(log_file=None) -> bool:
+    """El panel es otro proceso (pythonw, sin consola) y no configuraba el
+    logging: cualquier error al guardar un proyecto, exportar o cambiar algo
+    desaparecia sin rastro. Escribe en el mismo noted.log que el daemon, con
+    el prefijo 'window.' para distinguirlo. False si no se pudo."""
+    try:
+        if log_file is None:
+            from config import LOG_FILE as log_file
+        handler = logging.FileHandler(log_file, encoding='utf-8')
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s window.%(name)s: %(message)s'))
+        root = logging.getLogger()
+        root.addHandler(handler)
+        if root.level == logging.NOTSET or root.level > logging.INFO:
+            root.setLevel(logging.INFO)
+        return True
+    except Exception:
+        return False
+
+
 if __name__ == '__main__':
 
     import sys
+
+    _setup_window_logging()
 
     _initial = sys.argv[1] if len(sys.argv) > 1 else None
 

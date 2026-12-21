@@ -338,6 +338,18 @@ def test_usa_el_idioma_fijado_en_vivo(wav, model, me):
     assert model.kwargs[0]['language'] == 'en'
 
 
+def test_el_idioma_de_las_minutas_es_el_que_mas_se_hablo_no_el_del_arranque(wav, model, me):
+    """18/12/2026: se fijo 'es' con la charla del principio, la pista paso a 'en' y
+    las minutas de una reunion casi toda en ingles salieron en español."""
+    write_records(wav, rec('mic', 0, 15, (1.0, 'hola que tal'), lang='es'),
+                  rec('mic', 15, 30, (16.0, 'so, the template'), (20.0, 'we need it'), lang='en'),
+                  rec('mic', 30, 45, (31.0, 'right'), (35.0, 'agreed'), (40.0, 'ok'), lang='en'))
+    lt._write_status(wav, lang='es')
+    make_track(lt.track_wav(wav, 'mic'), 50)
+    _, lang = lt.finish_live(wav)
+    assert lang == 'en'
+
+
 def test_comprometido_mas_largo_que_la_pista_no_se_usa(wav, model):
     write_records(wav, rec('mic', 0, 30, (1.0, 'hola')))
     make_track(lt.track_wav(wav, 'mic'), 20)

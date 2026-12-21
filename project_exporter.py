@@ -1,9 +1,15 @@
 """
 Exporta los artefactos de una reunión a la carpeta del proyecto configurada.
-Estructura creada en la carpeta del proyecto:
-  Transcripts/  → {slug}_transcript.txt
-  Notas/        → {slug}.html  (copia del HTML completo)
-  Email/        → {slug}_email.html  (versión limpia apta para email)
+Todo va a una única subcarpeta 'Noted' dentro de la carpeta del proyecto, en
+plano (los nombres ya se distinguen por el sufijo):
+  Noted/{slug}.html            → notas (copia del HTML completo)
+  Noted/{slug}_transcript.txt  → transcript
+  Noted/{slug}_email.html      → versión limpia apta para email
+  Noted/{slug}.md              → notas en Markdown (si se activa; sin los ~~~ para Claude)
+  Noted/{slug}.pdf             → PDF (si se activa)
+Antes eran cuatro subcarpetas (Transcripts, Notas, Email, PDF): en una carpeta
+de proyecto compartida con documentos de trabajo, cuatro carpetas por app se
+mezclaban con las del equipo, y las piezas de una reunión quedaban separadas.
 """
 
 import json
@@ -51,7 +57,84 @@ def get_meeting_project(minutes_path: Path) -> dict | None:
     return None
 
 
+def project_folder(project: dict) -> str:
+    """La carpeta de exportación del proyecto. La UI la guarda en 'output_dir';
+    'directory' es el nombre antiguo y solo se mira si no hay 'output_dir'."""
+    return (project.get('output_dir') or project.get('directory') or '').strip()
+
+
+# Bloques de acciones para Claude Code (~~~instruction-for-claude, ~~~code_change...)
+_ACTION_BLOCK_RE = re.compile(r'~~~[\w-]+\n.*?~~~', re.DOTALL)
+
+# La seccion de acciones pendientes: la pestana Notas no la muestra (va en Acciones).
+PENDING_ACTIONS_RE = re.compile(
+    r'\n##\s+(Acciones\s+Pendientes|Pending\s+Actions)\b.*?(?=\n##\s|\Z)',
+    re.IGNORECASE | re.DOTALL)
+
+# Una linea del transcript: "[00:07] [Guille]: texto" o "[00:07] texto"
+_TRANSCRIPT_LINE_RE = re.compile(r'^\[(\d{1,3}:\d{2}(?::\d{2})?)\]\s*(?:\[([^\]]+)\]:\s*)?(.*)$')
+
+
+def notes_markdown(md_text: str, title: str) -> str:
+    """Las notas como se ven en la pestana Notas, en Markdown: el titulo como
+    '# Titulo', sin la linea TITULO:, sin la seccion de acciones pendientes y
+    sin bloques ~~~ para Claude Code."""
+    lines = md_text.splitlines()
+    if lines and lines[0].startswith('TITULO:'):
+        lines = lines[1:]
+    body = '\n' + '\n'.join(lines)
+    body = PENDING_ACTIONS_RE.sub('', body)
+    body = _ACTION_BLOCK_RE.sub('', body)
+    body = re.sub(r'\n{3,}', '\n\n', body).strip()
+    head = f'# {title.strip()}\n\n' if title and title.strip() else ''
+    return head + body + '\n'
+
+
+def transcript_markdown(text: str, title: str, date: str = '') -> str:
+    """El transcript en Markdown: titulo y fecha arriba, y cada intervencion en
+    su parrafo ('**[00:07] Guille:** texto'). Sin linea en blanco entre ellas,
+    Markdown las juntaria todas en un solo parrafo."""
+    out = []
+    if title and title.strip():
+        out.append(f'# {title.strip()}')
+    if date:
+        out.append(f'*{date}*')
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _TRANSCRIPT_LINE_RE.match(line)
+        if m and m.group(2):
+            out.append(f'**[{m.group(1)}] {m.group(2)}:** {m.group(3)}')
+        elif m:
+            out.append(f'**[{m.group(1)}]** {m.group(3)}')
+        else:
+            out.append(line)
+    return '\n\n'.join(out) + '\n'
+
+
 # ── Exportación principal ──────────────────────────────────────────────────────
+
+def _print_pdf(edge: str, html_src: Path, pdf_dst: Path) -> None:
+    """HTML -> PDF con Edge headless.
+
+    - La pagina va como URI de fichero (Path.as_uri): con f'file:///{ruta}'
+      quedaban las barras de Windows sin escapar y una ruta con espacios o
+      acentos ('OneDrive - Accenture', 'Reunión') no cargaba, asi que el PDF
+      no se generaba nunca.
+    - Un perfil temporal (--user-data-dir): con el Edge del usuario abierto,
+      el headless chocaba con su perfil."""
+    import subprocess
+    import tempfile
+    profile = tempfile.mkdtemp(prefix='noted_pdf_')
+    try:
+        subprocess.run([edge, '--headless', '--disable-gpu', '--no-pdf-header-footer',
+                        f'--user-data-dir={profile}',
+                        f'--print-to-pdf={pdf_dst}', html_src.as_uri()],
+                       capture_output=True, timeout=60)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
 
 def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = None) -> bool:
     """
@@ -63,7 +146,7 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
     if not project:
         return False
 
-    proj_dir_str = (project.get('directory') or '').strip()
+    proj_dir_str = project_folder(project)
     if not proj_dir_str:
         return False
 
@@ -73,21 +156,26 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
         return False
 
     # Preferencias de exportación POR PROYECTO (guardadas en projects.json).
-    # Por defecto todo activado si el proyecto no las tiene definidas.
+    # Si el proyecto no las tiene definidas: transcript, HTML y email sí; Markdown y PDF no.
     save_transcript = project.get('export_save_transcript', True)
     save_html       = project.get('export_save_html', True)
     save_email      = project.get('export_save_email', True)
+    save_md         = project.get('export_save_md', False)
     save_pdf        = project.get('export_save_pdf', False)
+
+    # Sin ninguna copia pedida, ni siquiera se crea la carpeta 'Noted'.
+    if not (save_transcript or save_html or save_email or save_md or save_pdf):
+        return False
 
     from config import ME_NAME
     _prefix = re.sub(r'[^\w]', '', ME_NAME) + '_' if ME_NAME else ''
     slug = _prefix + minutes_path.stem
 
+    noted_dir = proj_dir / 'Noted'
+    noted_dir.mkdir(parents=True, exist_ok=True)
+
     # 1 – Transcript
     if save_transcript:
-        transcripts_dir = proj_dir / 'Transcripts'
-        transcripts_dir.mkdir(parents=True, exist_ok=True)
-
         if transcript_txt is None:
             tc = minutes_path.with_name(minutes_path.stem + '_transcript.txt')
             if tc.exists():
@@ -98,18 +186,16 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
 
         if transcript_txt:
             try:
-                (transcripts_dir / f"{slug}_transcript.txt").write_text(transcript_txt, encoding='utf-8')
+                (noted_dir / f"{slug}_transcript.txt").write_text(transcript_txt, encoding='utf-8')
             except Exception as e:
                 log.warning(f"project_exporter: transcript: {e}")
 
     # 2 – Notas HTML (copia del .html generado por html_exporter)
     if save_html:
-        notes_dir = proj_dir / 'Notas'
-        notes_dir.mkdir(parents=True, exist_ok=True)
         html_src = minutes_path.with_suffix('.html')
         if html_src.exists():
             try:
-                shutil.copy2(str(html_src), str(notes_dir / f"{slug}.html"))
+                shutil.copy2(str(html_src), str(noted_dir / f"{slug}.html"))
             except Exception as e:
                 log.warning(f"project_exporter: HTML notas: {e}")
         else:
@@ -117,31 +203,33 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
 
     # 3 – Email HTML (versión limpia, inline-styles, apta para clientes de email)
     if save_email:
-        email_dir = proj_dir / 'Email'
-        email_dir.mkdir(parents=True, exist_ok=True)
         try:
             email_html = _build_project_email_html(minutes_path)
             if email_html:
-                (email_dir / f"{slug}_email.html").write_text(email_html, encoding='utf-8')
+                (noted_dir / f"{slug}_email.html").write_text(email_html, encoding='utf-8')
         except Exception as e:
             log.warning(f"project_exporter: email HTML: {e}")
 
-    # 4 – PDF (generado desde el HTML via Edge headless)
+    # 4 – Markdown (lo más ligero de leer; sin los bloques ~~~ para Claude, como el email)
+    if save_md:
+        try:
+            md_text = _ACTION_BLOCK_RE.sub('', minutes_path.read_text(encoding='utf-8'))
+            md_text = re.sub(r'\n{3,}', '\n\n', md_text).strip() + '\n'
+            (noted_dir / f"{slug}.md").write_text(md_text, encoding='utf-8')
+        except Exception as e:
+            log.warning(f"project_exporter: Markdown: {e}")
+
+    # 5 – PDF (generado desde el HTML via Edge headless)
     if save_pdf:
-        pdf_dir = proj_dir / 'PDF'
-        pdf_dir.mkdir(parents=True, exist_ok=True)
         html_src = minutes_path.with_suffix('.html')
-        pdf_dst = pdf_dir / f"{slug}.pdf"
+        pdf_dst = noted_dir / f"{slug}.pdf"
         edge = next((p for p in [
             r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
             r'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
         ] if Path(p).exists()), None)
         if edge and html_src.exists():
             try:
-                import subprocess as _sp
-                _sp.run([edge, '--headless', '--disable-gpu', '--no-pdf-header-footer',
-                         f'--print-to-pdf={pdf_dst}', f'file:///{html_src}'],
-                        capture_output=True, timeout=60)
+                _print_pdf(edge, html_src, pdf_dst)
                 if not pdf_dst.exists():
                     log.warning(f"project_exporter: PDF no generado para {slug}")
             except Exception as e:
@@ -151,6 +239,40 @@ def export_to_project_folder(minutes_path: Path, transcript_txt: str | None = No
 
     log.info(f"project_exporter: {slug} exportado a {proj_dir}")
     return True
+
+
+def _slug(minutes_path: Path) -> str:
+    """Nombre de las copias de una reunion: el stem, con el nombre de quien
+    graba delante si esta configurado."""
+    from config import ME_NAME
+    prefix = re.sub(r'[^\w]', '', ME_NAME) + '_' if ME_NAME else ''
+    return prefix + minutes_path.stem
+
+
+def remove_from_project_folder(minutes_path: Path, project: dict | None) -> int:
+    """Quita las copias de una reunion de la carpeta de un proyecto. Se usa al
+    reasignar la reunion a otro proyecto: sin esto, se quedaba tambien en la
+    carpeta del proyecto viejo. Mira las subcarpetas de siempre y una carpeta
+    'Noted' unica. Devuelve cuantos ficheros quito; nunca borra carpetas."""
+    folder = ((project or {}).get('output_dir') or (project or {}).get('directory') or '').strip()
+    if not folder:
+        return 0
+    slug = _slug(minutes_path)
+    base = Path(folder)
+    copies = {'Transcripts': f"{slug}_transcript.txt", 'Notas': f"{slug}.html",
+              'Email': f"{slug}_email.html", 'PDF': f"{slug}.pdf"}
+    candidates = [base / sub / name for sub, name in copies.items()]
+    # El .md (#73) solo existe dentro de la carpeta 'Noted'.
+    candidates += [base / 'Noted' / name for name in (*copies.values(), f"{slug}.md")]
+    removed = 0
+    for f in candidates:
+        if f.is_file():
+            try:
+                f.unlink()
+                removed += 1
+            except OSError as e:
+                log.warning(f"project_exporter: no se pudo quitar {f}: {e}")
+    return removed
 
 
 # ── HTML para email ────────────────────────────────────────────────────────────
@@ -206,7 +328,7 @@ def _build_project_email_html(minutes_path: Path) -> str:
         md_text = '\n'.join(md_text.splitlines()[1:]).lstrip()
 
     # Quitar bloques de acciones Claude (~~~...~~~)
-    md_text = re.sub(r'~~~[\w-]+\n.*?~~~', '', md_text, flags=re.DOTALL)
+    md_text = _ACTION_BLOCK_RE.sub('', md_text)
 
     # Extraer fecha del stem (YYYYMMDD_HHMM)
     date_str = ''

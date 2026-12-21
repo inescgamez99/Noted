@@ -136,7 +136,11 @@ _STR = {
         ctx_cancel='Cancelar',
         cap_menu='Capturar pantalla de Teams',
         cap_saved='Captura guardada en el minuto {time}.',
-        cap_no_window='No encuentro la ventana de la reunion de Teams: no se ha guardado nada.',
+        cap_saved_shared='Captura de lo que presentas guardada en el minuto {time}.',
+        cap_shared_covered='Otra ventana tapa la que presentas: ponla delante y vuelve a capturar.',
+        cap_shared_blocked='Lo que presentas sale en negro: no se ha guardado nada.',
+        cap_no_window=('No encuentro la ventana de la reunion de Teams: no se ha guardado nada. '
+                       'Si la reunion tiene un dialogo abierto, cierralo y vuelve a capturar.'),
         cap_minimized='La ventana de Teams esta minimizada: abrela y vuelve a capturar.',
         cap_covered='Otra ventana tapa la de la reunion: pon la reunion delante y vuelve a capturar.',
         cap_blocked='Teams no deja capturar esta reunion: no se ha guardado nada.',
@@ -204,7 +208,11 @@ _STR = {
         ctx_cancel='Cancel',
         cap_menu='Capture Teams screen',
         cap_saved='Screenshot saved at {time}.',
-        cap_no_window='Teams meeting window not found: nothing was saved.',
+        cap_saved_shared='Screenshot of what you are presenting saved at {time}.',
+        cap_shared_covered='Another window covers the one you are presenting: bring it to the front and capture again.',
+        cap_shared_blocked='What you are presenting comes out black: nothing was saved.',
+        cap_no_window=('Teams meeting window not found: nothing was saved. '
+                       'If the meeting has a dialog open, close it and capture again.'),
         cap_minimized='The Teams window is minimized: restore it and capture again.',
         cap_covered='Another window covers the meeting: bring the meeting to the front and capture again.',
         cap_blocked='Teams blocks screenshots in this meeting: nothing was saved.',
@@ -224,6 +232,13 @@ log = logging.getLogger(__name__)
 
 # Cada cuanto se mira el disco mientras se graba (ver disk_guard).
 DISK_CHECK_EVERY_S = 20.0
+# El nombre de la reunion de una grabacion sin nombre (_note_teams_title): cada
+# cuanto se busca la ventana de la reunion (la primera vez; luego el doble cada
+# vez, hasta el maximo), y, sin UI Automation, cuanto se espera antes de quedarse
+# con el titulo que ve el detector.
+_TITLE_LOOKUP_EVERY_S = 5.0
+_TITLE_LOOKUP_MAX_S = 60.0
+_TITLE_FALLBACK_AFTER_S = 60.0
 # Una transcripcion apartada por una grabacion (ver _defer_reason) mira cada
 # tanto si ya puede seguir.
 DEFER_RECHECK_S = 10.0
@@ -851,23 +866,80 @@ class TrayApp:
                 except Exception as e:
                     log.warning(f"No se pudo comprobar el disco: {e}")
 
+    # _note_teams_title: una busqueda a la vez, y cada vez mas espaciadas.
+    _title_lookup_busy = False
+    _title_next_lookup = 0.0
+    _title_lookup_wait = _TITLE_LOOKUP_EVERY_S
+    _title_lookup_path = None
+
     def _note_teams_title(self):
         """Apunta junto a la grabacion en curso (<stem>.title) el nombre de su
         reunion de Teams cuando el nombre del fichero no lo lleva: "Grabar
         ahora", o el aviso de Teams aceptado con una grabacion ya en marcha. El
         28/10/2026 dos reuniones asi se quedaron como "Reunion" al fallar Claude.
-        Vale el primero: un cambio de titulo a mitad suele ser otra ventana."""
+        Vale el primero que se apunta. Solo con una llamada de Teams en curso, y en
+        un hilo aparte (_lookup_teams_title): preguntar a Teams puede tardar
+        segundos, y quien llama es el ticker, que escribe el estado cada segundo.
+        Cada busqueda sin resultado espera el doble que la anterior, hasta
+        _TITLE_LOOKUP_MAX_S: con la reunion minimizada toda la llamada no se
+        pregunta a Teams cada 5 s."""
         path = self._recording_path
         if path is None or self._stem_meeting_name(path.stem):
             return
-        name = getattr(self._detector, 'current_meeting_name', None)
-        if not isinstance(name, str) or not self._is_meeting_title(name):
+        if not getattr(self._detector, 'in_call', False):
             return
-        sidecar = path.with_suffix('.title')
-        if sidecar.exists():
+        if path.with_suffix('.title').exists():
             return
-        sidecar.write_text(name.strip(), encoding='utf-8')
-        log.info(f"Título de Teams para {path.name}: {name.strip()}")
+        if path != self._title_lookup_path:
+            self._title_lookup_path, self._title_lookup_wait = path, _TITLE_LOOKUP_EVERY_S
+        now = time.monotonic()
+        if self._title_lookup_busy or now < self._title_next_lookup:
+            return
+        self._title_lookup_busy = True
+        self._title_next_lookup = now + self._title_lookup_wait
+        self._title_lookup_wait = min(self._title_lookup_wait * 2, _TITLE_LOOKUP_MAX_S)
+        threading.Thread(target=self._lookup_teams_title, args=(path,),
+                         daemon=True, name='TeamsTitle').start()
+
+    def _lookup_teams_title(self, path: Path):
+        """El nombre es el de la ventana que tiene el boton de salir de la reunion,
+        no el que ve el detector: el detector toma el titulo de la ventana de Teams
+        de mas arriba con forma de reunion, y puede ser un chat. EL CASO
+        (30/11/2026): apunto el chat "Comunidades y espacio propio" y la reunion
+        salio con su nombre, sin participantes de Outlook y sin capturas. Si la
+        reunion aun dice "Union a la reunion", se espera a la siguiente vuelta; si
+        ninguna ventana tiene el boton (minimizada, o un dialogo lo tapa), tambien.
+        Solo si UI Automation no puede preguntar, el del detector, como antes, y
+        pasado _TITLE_FALLBACK_AFTER_S de grabacion: un fallo pasajero de COM no
+        basta para apuntar el titulo de un chat."""
+        try:
+            import teams_detector
+            status, name = teams_detector.meeting_window_name()
+            source = 'la ventana de la reunion'
+            if status == 'found':
+                if not isinstance(name, str) or not self._is_meeting_title(name):
+                    return
+            elif status == 'no_uia':
+                started = self._recording_start
+                if not started or time.time() - started < _TITLE_FALLBACK_AFTER_S:
+                    return
+                name = getattr(self._detector, 'current_meeting_name', None)
+                source = 'el detector, sin UI Automation'
+                if not isinstance(name, str) or not self._is_meeting_title(name):
+                    return
+            else:
+                return
+            if self._recording_path != path:        # la grabacion acabo mientras se buscaba
+                return
+            sidecar = path.with_suffix('.title')
+            if sidecar.exists():
+                return
+            sidecar.write_text(name.strip(), encoding='utf-8')
+            log.info(f"Título de Teams para {path.name}: {name.strip()} ({source})")
+        except Exception as e:
+            log.warning(f"No se pudo apuntar el título de la reunión: {e}")
+        finally:
+            self._title_lookup_busy = False
 
     def _check_disk(self):
         """Disco libre mientras se graba (ver disk_guard). El 26/10/2026 se lleno
@@ -1137,6 +1209,7 @@ class TrayApp:
         return bool(getattr(rec, 'is_recording', False) or getattr(rec, 'is_saving', False))
 
     def _run_pipeline_sync(self, wav_path: Path):
+        import win_power
         from storage import get_transcript_path
         from transcriber import partial_resume, transcribe
 
@@ -1162,7 +1235,11 @@ class TrayApp:
             if self._defer_reason() is not None:
                 raise _Deferred()
             self._claim_whisper()
-            self._use_live_transcript(wav_path, transcript_path, lang_path)
+            # Lo que el transcript de fondo no llego a hacer (finish_live) se
+            # transcribe aqui, en el daemon: es lo mas habitual tras colgar, y la
+            # misma prioridad que el camino de abajo (win_power.transcribing).
+            with win_power.transcribing():
+                self._use_live_transcript(wav_path, transcript_path, lang_path)
         if transcript_path.exists():
             transcript_text = transcript_path.read_text(encoding='utf-8')
             if lang_path.exists():
@@ -1190,9 +1267,12 @@ class TrayApp:
             def on_progress(pct):
                 self.set_processing(f'Transcribiendo {pct}%...')
 
-            result = transcribe(wav_path, on_progress=on_progress, on_segment=on_seg,
-                                should_cancel=lambda: self._is_cancelled(wav_path.stem),
-                                resume_from=partial_path, should_pause=self._pipeline_should_pause)
+            # Por encima de Normal mientras dura, salvo en una llamada o grabando
+            # (win_power.transcribing): con el equipo cargado, en Normal no avanzaba.
+            with win_power.transcribing():
+                result = transcribe(wav_path, on_progress=on_progress, on_segment=on_seg,
+                                    should_cancel=lambda: self._is_cancelled(wav_path.stem),
+                                    resume_from=partial_path, should_pause=self._pipeline_should_pause)
             if not result:
                 # El .partial se conserva: es lo unico que queda de lo transcrito
                 # (se borraba antes de mirar el resultado y un fallo lo perdia todo).
@@ -1236,7 +1316,8 @@ class TrayApp:
             transcript_path.write_text(transcript_text, encoding='utf-8')
 
         transcript_text = self._merge_notes(wav_path, transcript_path, transcript_text)
-        transcript_text = self._merge_screenshots(wav_path, transcript_path, transcript_text)
+        transcript_text = self._merge_screenshots(wav_path, transcript_path, transcript_text,
+                                                  detected_language)
         self._discard_live_files(wav_path)
         self._register_part(wav_path, transcript_text, detected_language)
 
@@ -1269,18 +1350,31 @@ class TrayApp:
         log.info(f"Notas añadidas al transcript de {wav_path.name}: {len(notes)}")
         return merged
 
-    def _merge_screenshots(self, wav_path: Path, transcript_path: Path, text: str) -> str:
+    def _merge_screenshots(self, wav_path: Path, transcript_path: Path, text: str,
+                           detected_language: str | None = None) -> str:
         """Cada captura de la grabacion entra en su transcript como una nota: una
         linea en su minuto con el nombre del archivo, que la app abre al pulsarlo.
         Al cerrar la reunion, screen_capture.relink le pone el nombre que tiene ya
-        junto a las minutas."""
+        junto a las minutas.
+
+        Detras de cada captura, una linea con su
+        analisis hecho por Claude con el transcript de alrededor (ver
+        screenshot_analysis.py), para que lo usen las minutas, las preguntas y
+        todo lo que lee el transcript."""
         import meeting_notes
         import screen_capture
         shots = screen_capture.transcript_items(wav_path)
         if not shots:
             return text
-        s = _STR.get(get_ui_language(), _STR['en'])
+        ui_lang = get_ui_language()
+        s = _STR.get(ui_lang, _STR['en'])
         merged = meeting_notes.merge(text, shots, s['cap_line_label'])
+        try:
+            import screenshot_analysis
+            analyses = screenshot_analysis.analyze(wav_path, merged, shots, detected_language)
+            merged = screenshot_analysis.merge(merged, analyses, s['cap_line_label'], ui_lang)
+        except Exception as e:
+            log.warning(f"Análisis de capturas no añadido a {wav_path.name}: {e}")
         if merged == text:
             return text
         try:
@@ -1379,6 +1473,7 @@ class TrayApp:
                 sess['transcripts'][wav_path.stem] = None
                 sess['awaiting'] = False
                 sess['last_at'] = time.time()
+                sess['ended_at'] = time.time()
                 log.info("Reconexión: grabación añadida a la reunión anterior")
             else:
                 if sess and not sess.get('finalized'):
@@ -1388,7 +1483,7 @@ class TrayApp:
                     'base_wav': wav_path, 'parts': [wav_path],
                     'transcripts': {wav_path.stem: None}, 'lang': 'auto',
                     'key': key, 'awaiting': False, 'finalized': False,
-                    'timer': None, 'last_at': time.time(),
+                    'timer': None, 'last_at': time.time(), 'ended_at': time.time(),
                 }
 
     def _register_part(self, wav_path, transcript_text, detected_language):
@@ -1432,12 +1527,24 @@ class TrayApp:
     # Titulos de ventanas pasajeras de Teams, no nombres de reunion: con ellos no
     # se puede decir que dos llamadas sean la misma. 20/10/2026: una reunion
     # grabada como 'Unión a la reunión' hizo preguntar "Misma reunión
-    # detectada" al unirse a otra llamada distinta.
+    # detectada" al unirse a otra llamada distinta. 'Meeting join' es la de
+    # Teams en ingles (medido el 30/11/2026).
     _TRANSIENT_TITLES = ('Unión a la reunión', 'Unirse a la reunión', 'Join meeting', 'Joining meeting',
+                         'Meeting join',
                          'Barra de control de uso compartido', 'Sharing control bar',
                          'Vista compacta de la reunión', 'Meeting compact view')
     # Nombres que la app da a una grabacion sin reunion detras: no son titulos.
     _GENERIC_NAMES = ('manual', 'recording', 'cli', 'reunion', 'reunión', 'meeting')
+    # Una reconexion es volver a la MISMA llamada poco despues de caerse. Solo
+    # con el nombre, una reunion distinta se pegaba a la anterior: dos llamadas
+    # seguidas cuya ventana se llamaba igual al entrar ('Meeting join') acabaron
+    # en una sola minuta, porque la primera aun se estaba procesando. Ahora hay
+    # que volver en menos de _RECONNECT_MAX_GAP s desde que acabo la grabacion,
+    # y en menos de _RECONNECT_MAX_GAP_GENERIC si el nombre no identifica la
+    # reunion (los genericos y los de la ventana al unirse).
+    _RECONNECT_MAX_GAP = 15 * 60
+    _RECONNECT_MAX_GAP_GENERIC = 3 * 60
+    _GENERIC_CALL_TITLES = _GENERIC_NAMES + ('Meeting join', 'Meetings agent')
 
     def _is_meeting_title(self, name: str) -> bool:
         key = self._norm_key(name)
@@ -1516,6 +1623,16 @@ class TrayApp:
             transient = {self._norm_key(t) for t in self._TRANSIENT_TITLES}
             if key in transient or skey in transient:
                 return False
+            ended = sess.get('ended_at') or sess.get('last_at')
+            if ended:
+                gap = time.time() - ended
+                generic = {self._norm_key(t) for t in self._GENERIC_CALL_TITLES}
+                limit = (self._RECONNECT_MAX_GAP_GENERIC if key in generic or skey in generic
+                         else self._RECONNECT_MAX_GAP)
+                if gap > limit:
+                    log.info(f"No es una reconexión: han pasado {gap / 60:.0f} min "
+                             f"(límite {limit // 60} min)")
+                    return False
             return key == skey or key in skey or skey in key
 
     def request_continuation(self):
@@ -2269,25 +2386,43 @@ class TrayApp:
         import teams_detector
         s = _STR.get(get_ui_language(), _STR['en'])
         name = self._recording_meeting_name(rec_path)
-        hwnd = teams_detector.find_meeting_window(name)
-        if not hwnd:
-            log.info(f"Captura de {rec_path.name}: no hay ventana de reunion de Teams")
-            self._notify('Noted ⚠', s['cap_no_window'])
-            return None
+        # Presentando, lo que se presenta: la ventana de la reunion solo dice que
+        # se comparte, o Teams la minimiza (medido el 30/11/2026).
         try:
-            shot = screen_capture.capture(hwnd)
+            shared = teams_detector.shared_area()
+        except Exception as e:      # sin esto, un fallo de Windows mataba la captura sin aviso
+            log.warning(f"No se pudo saber si se esta presentando ({e}): se captura la reunion")
+            shared = None
+        hwnd = None
+        if shared:
+            log.info(f"Captura de {rec_path.name}: se esta presentando ({shared[0]})")
+        else:
+            # El nombre solo cuenta si ninguna ventana tiene el boton de salir. El
+            # del detector no se usa: es el titulo de la ventana de mas arriba, y
+            # puede ser un chat (el 30/11/2026 lo fue).
+            hwnd = teams_detector.find_meeting_window(name)
+            if not hwnd:
+                log.info(f"Captura de {rec_path.name}: no hay ventana de reunion de Teams")
+                self._notify('Noted ⚠', s['cap_no_window'])
+                return None
+        try:
+            shot = screen_capture.capture_shared(*shared) if shared else screen_capture.capture(hwnd)
             seconds = time.time() - started if started else 0
             png = screen_capture.save(shot.image, rec_path, seconds, shot.title or name, shot.method)
         except screen_capture.CaptureError as e:
             log.info(f"Captura de {rec_path.name} no guardada: {e.reason}")
-            self._notify('Noted ⚠', s[f'cap_{e.reason}'])
+            # Los avisos de la reunion ("pon la reunion delante") no sirven para lo
+            # que se presenta.
+            key = f'cap_shared_{e.reason}' if shared and f'cap_shared_{e.reason}' in s else f'cap_{e.reason}'
+            self._notify('Noted ⚠', s[key])
             return None
         except Exception as e:
             log.warning(f"Captura de {rec_path.name} fallida: {e}")
             self._notify('Noted ⚠', s['cap_failed'])
             return None
         log.info(f"Captura guardada: {png.name} ({shot.method}, ventana «{shot.title}»)")
-        self._notify('Noted', s['cap_saved'].format(time=screen_capture.stamp(seconds).replace('-', ':')))
+        saved = s['cap_saved_shared' if shared else 'cap_saved']
+        self._notify('Noted', saved.format(time=screen_capture.stamp(seconds).replace('-', ':')))
         return png
 
     def _add_context(self):

@@ -365,13 +365,41 @@ def render(by_track: dict, labelled: bool) -> str:
     """
     from transcriber import ME_NAME, _format_time
     me = f'[{ME_NAME}]' if ME_NAME else '[Grabador]'
-    items = [(t, me, text) for t, text in by_track.get('mic', [])]
+    mic = by_track.get('mic', [])
+    if labelled:
+        mic = _without_echo(mic, by_track.get('loop', []))
+    items = [(t, me, text) for t, text in mic]
     if labelled:
         items += [(t, '[Otros]', text) for t, text in by_track.get('loop', [])]
     items.sort(key=lambda x: x[0])
     if labelled:
         return '\n'.join(f"{_format_time(t)} {who}: {text}" for t, who, text in items)
     return '\n'.join(f"{_format_time(t)} {text}" for t, _who, text in items)
+
+
+def _with_ends(segs: list[tuple[float, str]]) -> list[tuple[float, float, str]]:
+    """(inicio, fin, texto): aqui solo hay inicios; el fin es el inicio del
+    siguiente segmento de la misma pista, como mucho 15 s despues."""
+    segs = sorted(segs)
+    out = []
+    for i, (t, text) in enumerate(segs):
+        nxt = segs[i + 1][0] if i + 1 < len(segs) else t + 15.0
+        out.append((t, min(nxt, t + 15.0), text))
+    return out
+
+
+def _without_echo(mic: list[tuple[float, str]], loop: list[tuple[float, str]]) -> list[tuple[float, str]]:
+    """Sin cascos el micro capta a los demas, y esas frases ya estan
+    en la pista de Teams. Mismo criterio que el post-reunion (transcriber._drop_mic_echo)."""
+    if not mic or not loop:
+        return mic
+    try:
+        from transcriber import _drop_mic_echo
+        kept, _n = _drop_mic_echo(_with_ends(mic), _with_ends(loop))
+        return [(t, text) for t, _e, text in kept]
+    except Exception as e:
+        log.warning(f"Filtro de eco no aplicado: {e}")
+        return mic
 
 
 def _segments(kept: list[dict]) -> list[tuple[float, str]]:
@@ -1338,7 +1366,16 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
     langs = Counter(r.get('lang') for name in kept for r in kept[name] if r.get('lang') and r['segments'])
     locked = read_status(wav).get('lang')
     lang = locked or (langs.most_common(1)[0][0] if langs else None)
-    rest = sum(b - a for _n, _p, a, b in todo)
+    # El idioma de las minutas es el que mas se hablo, no el del arranque: el fijado
+    # se hace con los primeros minutos (saludos, charla) y la reunion puede seguir en
+    # otro. 18/12/2026: se fijo 'es' con la charla del principio, la pista paso a 'en'
+    # a los 3 min y las minutas de una reunion casi toda en ingles salieron en español.
+    spoken = Counter()
+    for name in kept:
+        for r in kept[name]:
+            if r.get('lang') and r['segments']:
+                spoken[r['lang']] += len(r['segments'])
+    rest =sum(b - a for _n, _p, a, b in todo)
     by_track = {name: _segments(kept[name]) for name, _path in tracks}
     log.info(f"live: cerrando {wav.name}; aprovechado {covered / SR:.0f}s, "
              f"queda por transcribir {rest / SR:.0f}s")
@@ -1402,6 +1439,8 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
                         _append_record(wav, {'track': name, 'start_frame': pos, 'end_frame': end,
                                              'segments': new, 'lang': cur, 'model': model_name})
                         by_track[name] += [(t, txt) for t, txt in new]
+                        if cur and new:
+                            spoken[cur] += len(new)
                         done += end - pos
                         pos = end
                         if on_progress:
@@ -1409,6 +1448,8 @@ def _finish_live(wav: Path, on_progress=None, should_cancel=None,
         finally:
             transcriber._release_model()
     marker.unlink(missing_ok=True)
+    if spoken:
+        lang = spoken.most_common(1)[0][0]
     return render(by_track, labelled=use_loop), (lang or 'es')
 
 
