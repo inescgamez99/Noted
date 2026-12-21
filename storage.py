@@ -108,8 +108,10 @@ def cleanup_old_recordings(days: int = 10):
     # *.title: el nombre de Teams de una grabacion manual (tray_app._note_teams_title).
     # *_screenshot_*.png y *.screenshots.jsonl: capturas que no llegaron a minutes/
     # (screen_capture), con la misma regla que su grabacion.
+    # *.stopped: la marca de una grabacion parada (audio_recorder.stop) que quedo
+    # de un guardado sin terminar.
     aux_patterns   = ('*.lang', '*.partial', '*.context', '*.part', '*.live.*', '*.live', '*.title',
-                      '*_screenshot_*.png', '*.screenshots.jsonl', '*.imported')
+                      '*_screenshot_*.png', '*.screenshots.jsonl', '*.imported', '*.stopped')
     # originals/: el audio original (MP3, M4A, MP4, un WAV de otro equipo...) de lo que
     # se importo o se solto en inbox/, ya convertido (inbox_watcher). Misma retencion
     # y mismo respeto a lo que aun no tiene minutas que la grabacion que de el sale.

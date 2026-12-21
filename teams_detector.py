@@ -263,6 +263,25 @@ def meeting_window_name() -> tuple[str, str | None]:
     return how, None
 
 
+def meeting_open(name: str) -> str | None:
+    """Si la reunion `name` esta abierta en Teams: 'button' si la ventana con el
+    boton de salir lleva su nombre; 'minimized' si ninguna de reunion lo tiene a la
+    vista y una minimizada lleva el nombre (mientras se presenta, Teams minimiza la
+    reunion y solo queda la barra de compartir; quien llama decide si le basta);
+    None si no. Sin UI Automation no se afirma: una ventana visible con el nombre
+    puede ser el chat de la reunion."""
+    windows = _teams_windows()
+    if not windows or not _bare(name or ''):
+        return None
+    with_button = _with_hangup_button([w.hwnd for w in windows if not w.iconic])
+    if with_button is None:
+        return None
+    picked = _pick([w for w in windows if w.hwnd in with_button], name)
+    if picked:
+        return 'button' if _carries(picked, name) else None
+    return 'minimized' if any(w.iconic and _carries(w, name) for w in windows) else None
+
+
 # Mientras el usuario presenta, Teams pinta un borde alrededor de lo que comparte:
 # una ventana suya sin titulo de esta clase, cuyo marco es el monitor compartido o
 # el de la ventana compartida (medido el 30/11/2026 en el Teams nuevo). No esta

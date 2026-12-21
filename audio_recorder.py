@@ -339,6 +339,11 @@ class AudioRecorder:
                 self._saving_stems.add(out_path.stem)
                 self._save_event.clear()
 
+        try:
+            self._stopped_marker(out_path).touch()
+        except OSError as e:
+            # Sin la marca, una caida mientras se guarda haria ofrecer seguirla.
+            log.warning(f"No se pudo marcar {out_path.name} como parada: {e}")
         t = threading.Thread(
             target=self._process_and_save, args=(mic_path, loop_path, out_path, writers),
             daemon=True, name='AudioProcessor',
@@ -1344,6 +1349,19 @@ class AudioRecorder:
         except OSError as e:
             log.warning(f"No se pudo borrar el temporal del loopback: {e}")
 
+    @staticmethod
+    def _stopped_marker(out_path: Path) -> Path:
+        """<stem>.stopped: la grabacion se paro (colgar, "Parar"). Vive lo que sus
+        .part: si Noted se cae mientras la guarda, al volver no es una grabacion
+        cortada que seguir (tray_app._set_resume_candidate)."""
+        return out_path.with_suffix('.stopped')
+
+    def _discard_stopped_marker(self, out_path: Path) -> None:
+        try:
+            self._stopped_marker(out_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _discard_temp(self, *paths: Path | None):
         """Borra los .part de la grabacion actual, o los que se le pasen."""
         for p in (paths or (self._tmp_mic, self._tmp_loop)):
@@ -1392,6 +1410,7 @@ class AudioRecorder:
                 log.warning(f"WAV guardado al reintentar: {out_path.name}")
                 self._set_failing(key, None)
             self._discard_temp(mic_path, None if keep_loop else loop_path)
+            self._discard_stopped_marker(out_path)
             if saved and self.on_recording_stopped:
                 threading.Thread(
                     target=self.on_recording_stopped, args=(out_path,), daemon=True,
@@ -1447,6 +1466,7 @@ class AudioRecorder:
                 saved, keep_loop = self._save_wav(mic, loop if loop.exists() else None, out)
                 if saved:
                     self._discard_temp(mic, None if keep_loop else loop)
+                    self._discard_stopped_marker(out)
                     log.warning(f"Grabacion recuperada de sus temporales: {out.name}")
                     recovered.append(out)
             except Exception as e:

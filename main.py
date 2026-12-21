@@ -148,6 +148,12 @@ def _start_cli_listener(recorder, tray, get_recording_path):
 
 
 _POPUP_GUARD_EXTRA_S = 10.0
+_POPUP_NAME_MAX = 24
+
+
+def _short_name(name: str) -> str:
+    """Un nombre de reunion que quepa en una linea del aviso."""
+    return name if len(name) <= _POPUP_NAME_MAX else name[:_POPUP_NAME_MAX - 1].rstrip() + '…'
 
 
 def _popup_guard_s() -> float:
@@ -238,6 +244,16 @@ def main():
         _popup_retries     = {}        # generación de llamada → reintentos del aviso ya hechos
         _popup_seq         = [0]       # nº del último aviso mostrado (para la guarda)
 
+        def _claim_resume(cand):
+            try:
+                return tray.claim_resume(cand)
+            except Exception as e:
+                log.warning(f"No se pudo tomar la grabación cortada: {e}")
+                return None
+
+        def _same_call(gen):
+            return bool(detector.in_call) and detector.call_generation == gen
+
         def on_call_started():
             from teams_detector import get_current_meeting_name
             meeting = get_current_meeting_name() or 'reunion'
@@ -246,6 +262,15 @@ def main():
                 is_reconnect = tray.has_pending_session(meeting)
             except Exception:
                 is_reconnect = False
+            # La reunion que corto una caida de Noted, si es esta (tray.resume_candidate
+            # comprueba que la ventana con el boton de salir lleve su nombre): se
+            # ofrece seguirla. EL CASO: 18/12/2026.
+            call_gen = detector.call_generation
+            try:
+                resume = tray.resume_candidate(meeting)
+            except Exception as e:
+                log.warning(f"No se pudo comprobar si seguir la grabación cortada: {e}")
+                resume = None
 
             with _popup_lock:
                 # Ya se graba ("Grabar ahora" al entrar, antes de que se detecte la
@@ -256,9 +281,17 @@ def main():
                 if recorder.is_recording:
                     _active_generation[0] = detector.call_generation
                 if recorder.is_recording or _popup_active[0]:
+                    if recorder.is_recording:
+                        _claim_resume(None)     # ya se graba: la cortada no se sigue
                     return
+                # Solo la primera llamada que se avisa tras reiniciar puede seguir la
+                # grabacion cortada; despues ya no se ofrece.
+                resume = _claim_resume(resume)
+                if resume and not _same_call(call_gen):
+                    log.info("La llamada terminó antes de ofrecer seguir la grabación cortada")
+                    resume = None
                 # call_declined bloquea reuniones nuevas, no reconexiones a la misma
-                if not is_reconnect and detector.call_declined:
+                if not (is_reconnect or resume) and detector.call_declined:
                     return
                 _popup_active[0]      = True
                 _active_generation[0] = detector.call_generation
@@ -323,7 +356,49 @@ def main():
                             log.warning(f"TeamsChatNotice: {_e}")
                     threading.Thread(target=_send_notice, daemon=True, name='TeamsChatNotice').start()
 
-                if is_reconnect:
+                if resume:
+                    # Noted se cayo grabando esta reunion: ya tenia permiso, asi que
+                    # sin respuesta sigue (timeout_yes). Lo recuperado y lo nuevo van a
+                    # unas mismas minutas si aun se puede (tray.join_resumed).
+                    def _resume_recording(mode):
+                        # Sin respuesta sigue, pero solo si sigue la misma llamada: si
+                        # se colgo durante el aviso, no hay nada que seguir grabando.
+                        if not _same_call(call_gen):
+                            _popup_active[0] = False
+                            log.info("La llamada terminó durante el aviso: no se sigue grabando")
+                            return
+                        try:
+                            joined = tray.join_resumed(resume)     # espera unos segundos como mucho
+                        except Exception as e:
+                            log.warning(f"No se pudo unir a lo recuperado: {e}")
+                            joined = False
+                        if not _same_call(call_gen):
+                            _popup_active[0] = False
+                            log.info("La llamada terminó durante el aviso: no se sigue grabando")
+                            return
+                        _start_recording(continuing=joined, mode=mode)
+
+                    def on_no():
+                        _popup_active[0] = False
+                        detector.set_declined()
+                        log.info("Tras la caída: usuario NO sigue grabando")
+
+                    name = _short_name(resume['name'])
+                    if _lang == 'en':
+                        RecordingPopup(on_yes=lambda: _resume_recording('background'), on_no=on_no,
+                                       on_alt=lambda: _resume_recording('live'), timeout_yes=True,
+                                       title='Noted restarted mid-meeting',
+                                       subtitle=f'"{name}": keeps recording if you don\'t answer',
+                                       yes_label='  Keep  ', alt_label='Keep + live',
+                                       no_label="Don't record").show()
+                    else:
+                        RecordingPopup(on_yes=lambda: _resume_recording('background'), on_no=on_no,
+                                       on_alt=lambda: _resume_recording('live'), timeout_yes=True,
+                                       title='Noted se reinició en plena reunión',
+                                       subtitle=f'«{name}»: sigue grabando si no respondes',
+                                       yes_label='  Seguir  ', alt_label='Seguir + en vivo',
+                                       no_label='No grabar').show()
+                elif is_reconnect:
                     # "Seguir" continua en el modo de la parte anterior.
                     prev_mode = tray.last_recording_mode or 'background'
 
@@ -375,7 +450,19 @@ def main():
                     _popup_retries[gen] = done + 1
                     log.info(f"Reintentando el aviso en {_POPUP_RETRY_DELAY:.0f} s "
                              f"({done + 1}/{_POPUP_MAX_RETRIES})")
-                    t = threading.Timer(_POPUP_RETRY_DELAY, on_call_started)
+                    if resume:
+                        # El aviso de seguir no salio: el reintento lo vuelve a ofrecer.
+                        try:
+                            tray.release_resume(resume)
+                        except Exception as e2:
+                            log.warning(f"No se pudo devolver la grabación cortada: {e2}")
+                    def _retry(g=gen, cut=resume):
+                        # Si la llamada acabo en esos segundos, no hay nada que ofrecer.
+                        if _same_call(g):
+                            on_call_started()
+                        elif cut:
+                            _claim_resume(None)     # y la cortada ya no se ofrece
+                    t = threading.Timer(_POPUP_RETRY_DELAY, _retry)
                     t.daemon = True
                     t.start()
 

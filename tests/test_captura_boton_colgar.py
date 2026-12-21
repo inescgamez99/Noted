@@ -192,6 +192,43 @@ def test_el_nombre_puede_ser_el_pasajero_y_lo_decide_quien_llama(teams):
     assert td.meeting_window_name() == ('found', 'Unión a la reunión')
 
 
+# ── 3b. Si una reunion esta abierta (seguir tras una caida, 18/12/2026) ──────
+
+def test_abierta_si_la_ventana_con_el_boton_lleva_su_nombre(teams):
+    ventana(teams, CHAT, CHAT_TITLE)
+    ventana(teams, MEETING, MEETING_TITLE, boton=True)
+    assert td.meeting_open('Comite Semanal') == 'button'
+    assert td.meeting_open('Comunidades y espacio propio') is None, "el chat no es la reunion"
+
+
+def test_otra_reunion_con_el_boton_gana_a_una_minimizada_con_el_nombre(teams):
+    ventana(teams, MEETING, 'Daily | Microsoft Teams', boton=True)
+    ventana(teams, 9, MEETING_TITLE, minimizada=True)
+    assert td.meeting_open('Comite Semanal') is None
+
+
+def test_presentando_vale_la_reunion_minimizada(teams):
+    """Al presentar, Teams minimiza la reunion y deja la barra de compartir (con
+    el boton, pero pequena)."""
+    ventana(teams, BAR, 'Barra de control de uso compartido', alto=60, boton=True)
+    ventana(teams, MEETING, MEETING_TITLE, minimizada=True)
+    assert td.meeting_open('Comite Semanal') == 'minimized'
+
+
+@pytest.mark.parametrize('botones', [None, set()], ids=['sin UI Automation', 'sin boton'])
+def test_una_visible_sin_boton_no_cuenta(teams, botones):
+    """Puede ser el chat de la reunion, que lleva su nombre."""
+    ventana(teams, MEETING, MEETING_TITLE)
+    teams['botones'] = botones
+    assert td.meeting_open('Comite Semanal') is None
+
+
+def test_sin_ventanas_o_sin_nombre_no_hay_reunion(teams):
+    assert td.meeting_open('Comite Semanal') is None
+    ventana(teams, MEETING, MEETING_TITLE, boton=True)
+    assert td.meeting_open('') is None
+
+
 # ── 4. Preguntar a UI Automation ─────────────────────────────────────────────
 
 class _Uia:
