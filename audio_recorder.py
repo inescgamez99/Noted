@@ -101,6 +101,8 @@ _PA_REFRESH_LOG_EVERY = 60.0  # el aviso de "reiniciando PortAudio", como mucho 
 _PA_LOCK = threading.RLock()
 # Cada cuanto se mira si Teams ha cambiado de micro (ver _follow_teams_mic).
 _MIC_FOLLOW_S = 5.0
+# _reopen_mic sin stream visto: reabre sin comprobar si otro hilo ya lo hizo.
+_ANY_STREAM = object()
 _MIC_WARN_AFTER = 6.0         # sin micrófono tanto tiempo: avisar al usuario
 # Un dispositivo muerto no entrega ceros exactos sino ±1-2 LSB de 16 bits
 # (~3e-5 a 6e-5): en la prueba del 28/10 el micro estuvo así 25 s y con el
@@ -458,15 +460,18 @@ class AudioRecorder:
                 name = teams_capture_device()
             except Exception:
                 continue
+            if stop.is_set():
+                break               # mientras se preguntaba, su grabacion paro
             if not name or name == self._mic_name:
                 continue
             old, self._mic_name = self._mic_name, name
+            current = self._stream
             if self._recording_on(self._teams_mic_index()):
                 log.info(f"Teams usa '{name}', que ya es el micro que se graba")
                 continue
             log.info(f"Teams cambio de micro: '{old or 'predeterminado'}' -> '{name}'")
             # _reopen_mic rellena el hueco con silencio y abre primero el de Teams.
-            self._reopen_mic()
+            self._reopen_mic(current)
 
     def _recording_on(self, dev) -> bool:
         """El stream del micro abierto ahora es el del dispositivo `dev`."""
@@ -594,10 +599,16 @@ class AudioRecorder:
             self._mic_samples += deficit
         q.put(np.zeros(deficit, dtype=np.float32))
 
-    def _reopen_mic(self) -> bool:
+    def _reopen_mic(self, judged=_ANY_STREAM) -> bool:
+        """Cierra el micro y abre otro. judged: el stream que quien llama vio fallar
+        (el vigilante) o quiso cambiar (el seguimiento del micro de Teams). Si al
+        tomar el lock ya es otro, otro hilo lo reabrio entretanto: no se cierra el
+        recien abierto (era un segundo hueco y un segundo reinicio de PortAudio)."""
         with self._mic_swap_lock:
             if not self._recording:
                 return False
+            if judged is not _ANY_STREAM and self._stream is not judged:
+                return self._stream is not None
             old, self._stream = self._stream, None
             if old is not None:
                 # Cerrar un dispositivo que ya murió puede bloquearse: en un hilo
@@ -629,11 +640,12 @@ class AudioRecorder:
             if not self._recording:
                 return
             now = time.monotonic()
+            stream = self._stream
             with self._mic_lock:
                 since_cb = now - self._mic_last_cb
                 since_loud = now - self._mic_last_loud
             reason = None
-            if self._stream is None:
+            if stream is None:
                 reason = f"sin stream ({self._mic_error})"
             elif since_cb > _MIC_STALL_SECONDS:
                 reason = f"sin datos desde hace {since_cb:.0f}s"
@@ -651,7 +663,7 @@ class AudioRecorder:
             if now < next_try:
                 continue
             next_try = now + _MIC_RETRY_WAIT
-            if self._reopen_mic():
+            if self._reopen_mic(stream):
                 outage_since, warned = None, False
                 log.info("Micrófono reabierto")
                 continue
