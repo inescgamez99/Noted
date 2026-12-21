@@ -456,7 +456,13 @@ def main():
                             tray.release_resume(resume)
                         except Exception as e2:
                             log.warning(f"No se pudo devolver la grabación cortada: {e2}")
-                    t = threading.Timer(_POPUP_RETRY_DELAY, on_call_started)
+                    def _retry(g=gen, cut=resume):
+                        # Si la llamada acabo en esos segundos, no hay nada que ofrecer.
+                        if _same_call(g):
+                            on_call_started()
+                        elif cut:
+                            _claim_resume(None)     # y la cortada ya no se ofrece
+                    t = threading.Timer(_POPUP_RETRY_DELAY, _retry)
                     t.daemon = True
                     t.start()
 

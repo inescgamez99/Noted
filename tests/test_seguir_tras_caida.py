@@ -567,3 +567,30 @@ def test_main_si_el_aviso_falla_sin_reintento_la_cortada_no_vuelve(monkeypatch, 
     bandeja = Bandeja(CORTADA)
     _arrancar(monkeypatch, tmp_path, bandeja, aviso_falla=True)
     assert 'release_resume' not in _nombres(bandeja)
+
+
+def test_main_si_la_llamada_acaba_antes_del_reintento_no_se_ofrece_nada(monkeypatch, tmp_path):
+    """El reintento del aviso, a los 5 s: si la llamada ya acabo, ni el aviso ni la
+    cortada (que ya no seria de la primera llamada)."""
+    programados = []
+
+    class Temporizador:
+        def __init__(self, _s, fn):
+            self.fn = fn
+            programados.append(self)
+        daemon = True
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(main.threading, 'Timer', Temporizador)
+    bandeja = Bandeja(CORTADA)
+    _grabador, detector, avisos = _arrancar(monkeypatch, tmp_path, bandeja, aviso_falla=True,
+                                            reintentos=1)
+    reintento = next(t for t in programados if t.fn.__name__ == '_retry')
+    detector.in_call = False
+    antes = _nombres(bandeja).count('resume_candidate')
+    reintento.fn()
+    assert _nombres(bandeja).count('resume_candidate') == antes, "no se vuelve a avisar"
+    assert bandeja.llamadas[-1] == ('claim_resume', (None,)), "la cortada se olvida"
+
