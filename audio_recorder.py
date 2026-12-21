@@ -316,7 +316,8 @@ class AudioRecorder:
             daemon=True, name='MicWatchdog',
         )
         self._mic_watch.start()
-        threading.Thread(target=self._follow_teams_mic, daemon=True, name='MicFollow').start()
+        threading.Thread(target=self._follow_teams_mic, args=(self._mic_watch_stop,),
+                         daemon=True, name='MicFollow').start()
 
         # _recording ya se puso en start(), bajo el lock.
 
@@ -425,33 +426,52 @@ class AudioRecorder:
         log.info(f"Micro de Teams: {self._mic_name or 'no detectado, se usa el predeterminado'}")
 
     def _teams_mic_index(self):
-        """Indice PortAudio del micro que usa Teams (p.ej. los AirPods), o None."""
+        """Indice PortAudio del micro que usa Teams (p.ej. los AirPods), o None.
+        Bajo _PA_LOCK, como todo lo que lee la lista de PortAudio: si otro hilo la
+        reinicia a la vez (_refresh_portaudio), la libera mientras se lee, que es
+        como se cayo Noted el 18/12/2026."""
         if not self._mic_name:
             return None
         try:
             from mic_select import input_device_index
-            return input_device_index(self._mic_name)
+            with _PA_LOCK:
+                return input_device_index(self._mic_name)
         except Exception as e:
             log.debug(f"No se pudo buscar el micro de Teams: {e}")
             return None
 
-    def _follow_teams_mic(self):
+    def _follow_teams_mic(self, stop: threading.Event | None = None):
         """Si Teams cambia de micro a mitad de llamada (p.ej. se conectan los
-        AirPods), la grabacion se cambia con el. Ver mic_select.py."""
+        AirPods), la grabacion se cambia con el. Ver mic_select.py.
+
+        Mira hasta que se pare SU grabacion (stop: el _mic_watch_stop de la que lo
+        lanzo); con `while self._recording`, una grabacion nueva antes de 5 s dejaba
+        dos vigilantes. Si el micro que se graba ya es el de Teams (p.ej. al saberse
+        por primera vez cual usa), solo apunta el nombre: reabrir cortaba 0,5-2 s de
+        voz para volver al mismo dispositivo."""
         from mic_select import teams_capture_device
-        while self._recording:
-            time.sleep(_MIC_FOLLOW_S)
+        stop = stop or self._mic_watch_stop
+        while not stop.wait(_MIC_FOLLOW_S):
             if not self._recording:
                 break
             try:
                 name = teams_capture_device()
             except Exception:
                 continue
-            if name and name != self._mic_name:
-                old, self._mic_name = self._mic_name, name
-                log.info(f"Teams cambio de micro: '{old or 'predeterminado'}' -> '{name}'")
-                # _reopen_mic rellena el hueco con silencio y abre primero el de Teams.
-                self._reopen_mic()
+            if not name or name == self._mic_name:
+                continue
+            old, self._mic_name = self._mic_name, name
+            if self._recording_on(self._teams_mic_index()):
+                log.info(f"Teams usa '{name}', que ya es el micro que se graba")
+                continue
+            log.info(f"Teams cambio de micro: '{old or 'predeterminado'}' -> '{name}'")
+            # _reopen_mic rellena el hueco con silencio y abre primero el de Teams.
+            self._reopen_mic()
+
+    def _recording_on(self, dev) -> bool:
+        """El stream del micro abierto ahora es el del dispositivo `dev`."""
+        stream = self._stream
+        return dev is not None and stream is not None and getattr(stream, 'device', None) == dev
 
     def _mic_cb(self, indata, frames, time_info, status):
         # Solo encolar: PortAudio invoca este callback en un hilo de tiempo real

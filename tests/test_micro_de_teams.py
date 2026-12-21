@@ -110,6 +110,63 @@ def test_si_teams_cambia_de_micro_la_grabacion_cambia_con_el(rec, monkeypatch):
     assert reaperturas == ['Auriculares (Bluetooth)'], "una sola reapertura, ya con el micro nuevo"
 
 
+def test_si_teams_ya_usa_el_micro_que_se_graba_no_se_reabre(rec, monkeypatch):
+    """Al saberse por primera vez que micro usa Teams (p.ej. "Grabar ahora" antes de
+    entrar), si es el que ya se graba, reabrir solo cortaba 0,5-2 s de voz."""
+    monkeypatch.setattr(ar, '_MIC_FOLLOW_S', 0.0)
+    monkeypatch.setattr(mic_select, 'input_device_index', lambda name: 7)
+    rec._stream = Stream(device=7)
+    rec._mic_name = None
+    vistos = iter(['Auriculares (Bluetooth)'])
+
+    def micro_de_teams():
+        try:
+            return next(vistos)
+        except StopIteration:
+            rec._recording = False
+            return None
+    monkeypatch.setattr(mic_select, 'teams_capture_device', micro_de_teams)
+    reaperturas = []
+    monkeypatch.setattr(rec, '_reopen_mic', lambda: reaperturas.append(1) or True)
+
+    rec._follow_teams_mic()
+
+    assert reaperturas == [] and rec._mic_name == 'Auriculares (Bluetooth)'
+
+
+def test_el_seguimiento_acaba_con_su_grabacion_aunque_empiece_otra(rec, monkeypatch):
+    """Parada la grabacion que lo lanzo, no sigue aunque ya se grabe otra: si no,
+    quedaban dos vigilantes reabriendo el micro."""
+    preguntas = []
+    monkeypatch.setattr(mic_select, 'teams_capture_device', lambda: preguntas.append(1))
+    parada = ar.threading.Event()
+    parada.set()
+    rec._recording = True                       # la grabacion siguiente
+    rec._follow_teams_mic(parada)
+    assert preguntas == []
+
+
+def test_el_indice_del_micro_de_teams_se_busca_con_portaudio_bloqueado(rec, monkeypatch):
+    """La lista de PortAudio se lee bajo _PA_LOCK: un reinicio a la vez la libera
+    (caida del 18/12/2026)."""
+    dentro = []
+
+    class Candado:
+        activo = False
+
+        def __enter__(self):
+            Candado.activo = True
+
+        def __exit__(self, *_a):
+            Candado.activo = False
+
+    monkeypatch.setattr(ar, '_PA_LOCK', Candado())
+    monkeypatch.setattr(mic_select, 'input_device_index', lambda name: dentro.append(Candado.activo) or 7)
+    rec._mic_name = 'Auriculares (Bluetooth)'
+    assert rec._teams_mic_index() == 7
+    assert dentro == [True]
+
+
 def test_un_fallo_al_mirar_el_micro_no_para_el_seguimiento(rec, monkeypatch):
     monkeypatch.setattr(ar, '_MIC_FOLLOW_S', 0.0)
     llamadas = []
