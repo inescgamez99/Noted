@@ -4898,14 +4898,36 @@ class AppAPI:
 
 def _recorded_language(md_path: Path) -> str:
     """Idioma real de la reunion (<stem>_transcript.lang, que escribe la transcripcion),
-    o '' si no se encuentra. Vive junto a las minutas, en processed/ o en recordings/."""
+    o '' si no se encuentra. Vive junto a las minutas, en processed/ o en recordings/.
+
+    La transcripcion lo nombra por la GRABACION (2026-12-18_11-16_<nombre>_transcript.lang)
+    y las minutas van por su titulo (20261218_1116_<titulo>.md): con el stem de las minutas
+    no se encontraba nunca (medido el 21/12/2026: 0 de 39 minutas; por la hora de
+    inicio, 35). Se busca por esa hora, que comparten; si dos grabaciones de ese minuto
+    tienen idiomas distintos, no se sabe cual es y se devuelve ''."""
+    m = re.match(r'(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})_', md_path.name)
+    started = f'{m[1]}-{m[2]}-{m[3]}_{m[4]}-{m[5]}' if m else None
     for folder in (md_path.parent, RECORDINGS_DIR / 'processed', RECORDINGS_DIR):
         try:
             lang = (folder / f'{md_path.stem}_transcript.lang').read_text().strip().lower()
         except OSError:
-            continue
+            lang = ''
         if lang:
             return lang
+        if not started:
+            continue
+        langs = set()
+        for path in folder.glob(f'{started}*_transcript.lang'):
+            try:
+                lang = path.read_text().strip().lower()
+            except OSError:
+                continue
+            if lang:
+                langs.add(lang)
+        if len(langs) == 1:
+            return langs.pop()
+        if langs:
+            return ''
     return ''
 
 

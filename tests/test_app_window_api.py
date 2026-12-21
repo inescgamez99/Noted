@@ -161,6 +161,27 @@ def test_el_idioma_real_de_la_reunion_gana_al_texto_de_las_notas(tr_dirs, carpet
     assert aw._detect_notes_language(md) == 'en'
 
 
+def test_el_idioma_se_encuentra_con_el_nombre_de_la_grabacion(tr_dirs):
+    """La transcripcion nombra el .lang por la grabacion, no por las minutas: con el
+    stem de las minutas no se encontraba nunca (0 de 39 minutas el 21/12/2026)."""
+    md = aw.MINUTES_DIR / '20261120_0946_Comite_Semanal.md'
+    md.write_text('## Resumen\n\nsin palabras clave\n', encoding='utf-8')
+    processed = aw.RECORDINGS_DIR / 'processed'
+    processed.mkdir(exist_ok=True)
+    (processed / '2026-11-20_09-46_manual_transcript.lang').write_text('en')
+    (processed / '2026-11-20_09-47_otra_transcript.lang').write_text('es')
+    assert aw._detect_notes_language(md) == 'en'
+
+
+def test_dos_grabaciones_del_mismo_minuto_en_idiomas_distintos_no_se_adivinan(tr_dirs):
+    md = aw.MINUTES_DIR / '20261120_0946_Comite_Semanal.md'
+    processed = aw.RECORDINGS_DIR / 'processed'
+    processed.mkdir(exist_ok=True)
+    (processed / '2026-11-20_09-46_manual_transcript.lang').write_text('en')
+    (processed / '2026-11-20_09-46_manual__2_transcript.lang').write_text('es')
+    assert aw._recorded_language(md) == ''
+
+
 def test_un_idioma_sin_minutas_propias_cae_a_espanol(tr_dirs):
     md = aw.MINUTES_DIR / '20261120_0946_Reunion.md'
     md.write_text('## Meeting minutes\n\nAttendees: x\n', encoding='utf-8')
