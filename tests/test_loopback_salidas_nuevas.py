@@ -29,7 +29,7 @@ def rapido(monkeypatch):
     monkeypatch.setattr(w, '_playing_peak', lambda: 0.0)
 
 
-def vigilar(monkeypatch, vistas, para_al_acabar=True):
+def vigilar(monkeypatch, vistas, para_al_acabar=True, relaunches=0):
     """Corre el vigilante con esa secuencia de estados; True si pidio reiniciar."""
     vistas = iter(vistas)
     stop, restart = threading.Event(), threading.Event()
@@ -42,7 +42,7 @@ def vigilar(monkeypatch, vistas, para_al_acabar=True):
                 stop.set()
             return None
     monkeypatch.setattr(w, '_active_outputs', ver)
-    w._watch_new_outputs(restart, stop)
+    w._watch_new_outputs(restart, stop, relaunches)
     return restart.is_set()
 
 
@@ -291,3 +291,43 @@ def test_el_worker_termina_limpio_entre_bloques_al_aparecer_una_salida(rapido, m
     datos = salida.getvalue()
     bloque = int(w.MIX_SR * w.MIX_TICK) * 4
     assert len(datos) > 8 and (len(datos) - 8) % bloque == 0, "solo bloques enteros"
+
+
+# ── Rachas de reinicios: cada reinicio es un hueco en el audio de los demas ──
+
+@pytest.mark.parametrize('args, n', [(['relaunches=3'], 3), (['--standby', '--relaunches=2'], 2),
+                                     ([], 0), (['relaunches=x'], 0)])
+def test_cuantas_veces_lo_han_relanzado(args, n):
+    assert w._relaunches_from(args) == n
+
+
+def test_relanzado_dos_veces_ya_no_reinicia_por_captura_muda(rapido, monkeypatch):
+    """Una salida que suena pero abre muda reiniciaba en cada pausa de los demas."""
+    monkeypatch.setattr(w, 'MUTE_GRACE_S', 0.0)
+    monkeypatch.setattr(w, '_LAST_SOUND', [0.0])
+    monkeypatch.setattr(w, '_playing_peak', lambda: 0.4)
+    assert not vigilar(monkeypatch, [ALTAVOZ] * 6, relaunches=w.MUTE_MAX_RELAUNCHES)
+    assert vigilar(monkeypatch, [ALTAVOZ] * 6, relaunches=w.MUTE_MAX_RELAUNCHES - 1)
+
+
+def test_relanzado_un_cambio_de_salidas_espera_a_que_lleve_un_minuto(rapido, monkeypatch):
+    """Un Bluetooth que va y viene: sin esto, un hueco cada pocos segundos."""
+    monkeypatch.setattr(w, 'RESTART_MIN_S', 3600.0)
+    assert not vigilar(monkeypatch, [ALTAVOZ, CON_MONITOR, CON_MONITOR, ALTAVOZ], relaunches=1)
+    monkeypatch.setattr(w, 'RESTART_MIN_S', 0.0)
+    assert vigilar(monkeypatch, [ALTAVOZ, CON_MONITOR], relaunches=1)
+
+
+def test_la_primera_vez_un_cambio_de_salidas_reinicia_enseguida(rapido, monkeypatch):
+    monkeypatch.setattr(w, 'RESTART_MIN_S', 3600.0)
+    assert vigilar(monkeypatch, [ALTAVOZ, CON_MONITOR], relaunches=0)
+
+
+def test_mientras_espera_para_reiniciar_sigue_mirando_si_la_captura_esta_muda(rapido, monkeypatch):
+    """Esperar el minuto no puede dejar la pista de los demas muda todo ese rato."""
+    monkeypatch.setattr(w, 'RESTART_MIN_S', 3600.0)
+    monkeypatch.setattr(w, 'MUTE_GRACE_S', 0.0)
+    monkeypatch.setattr(w, '_LAST_SOUND', [0.0])
+    monkeypatch.setattr(w, '_playing_peak', lambda: 0.4)
+    assert vigilar(monkeypatch, [ALTAVOZ] + [CON_MONITOR] * 5, relaunches=1)
+

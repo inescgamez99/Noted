@@ -111,8 +111,9 @@ def lanzar(monkeypatch, rec, workers):
     cola = list(workers)
     lanzados = []
 
-    def popen(standby=False):
+    def popen(standby=False, relaunches=0):
         w = cola.pop(0)
+        w.relaunches = relaunches
         lanzados.append(w)
         return w
 
@@ -223,7 +224,7 @@ def test_un_armado_muerto_se_ignora(grabador, monkeypatch):
 def test_arm_y_disarm_no_dejan_procesos(grabador, monkeypatch):
     creados = []
 
-    def popen(standby=False):
+    def popen(standby=False, relaunches=0):
         w = Worker(never=True)
         creados.append((w, standby))
         return w
@@ -242,7 +243,7 @@ def test_despues_de_usar_el_armado_se_arma_otro(grabador, monkeypatch):
     monkeypatch.setattr(ar, '_LOOPBACK_REARM_DELAY', 0.05)
     creados = []
     monkeypatch.setattr(grabador, '_popen_loopback_worker',
-                        lambda standby=False: creados.append(standby) or Worker(delay=0.0))
+                        lambda standby=False, relaunches=0: creados.append(standby) or Worker(delay=0.0))
     grabador.arm_loopback()
     assert grabador._take_standby() is not None
 
@@ -406,3 +407,52 @@ def test_worker_que_tarda_mas_que_el_viejo_limite_de_15s_acaba_funcionando(graba
 
     assert grabador._start_wasapi_loopback(lambda: True) is True
     assert grabador._loopback_proc is lento
+
+
+# ── Rachas de reinicios del worker (wasapi_loopback_worker.MUTE_MAX_RELAUNCHES) ──
+
+def test_al_relanzar_el_worker_armado_sabe_cuantas_veces_van(grabador, monkeypatch):
+    armado = Worker(delay=0.0)
+    grabador._standby = armado
+    grabador._standby_enabled = False
+    grabador._loop_relaunches = 2
+    lanzar(monkeypatch, grabador, [Worker(never=True)])
+
+    proc, _h, _m = grabador._race_loopback_workers(lambda: True)
+
+    assert proc is armado and armado.stdin.escrito == b'go relaunches=2\n'
+
+
+def test_al_relanzar_en_frio_tambien_lo_sabe(grabador, monkeypatch):
+    grabador._loop_relaunches = 1
+    lanzados = lanzar(monkeypatch, grabador, [Worker(delay=0.0)])
+
+    grabador._race_loopback_workers(lambda: True)
+
+    assert lanzados[0].relaunches == 1
+
+
+@pytest.mark.parametrize('vivio, antes, despues', [(5.0, 1, 2), (ar._LOOPBACK_CALM_S + 1, 3, 1)],
+                         ids=['racha', 'tras un rato tranquilo'])
+def test_la_cuenta_de_relanzamientos(grabador, monkeypatch, vivio, antes, despues):
+    """Seguidas suman; si el worker que murio duro _LOOPBACK_CALM_S, se empieza de cero."""
+    relanzados = []
+    monkeypatch.setattr(grabador, '_start_loopback_async', lambda *a: relanzados.append(a))
+    abort = threading.Event()
+
+    def still():
+        return True
+    still.abort = abort
+    muerto = Worker(error='salida desconectada')
+    grabador._loopback_proc = muerto
+    grabador._loop_relaunches = antes
+    grabador._loop_proc_t0 = time.monotonic() - vivio
+
+    AudioRecorder._wasapi_reader(grabador, muerto, 48000, 1, still)
+
+    assert grabador._loop_relaunches == despues
+    deadline = time.monotonic() + 2
+    while not relanzados and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert relanzados, "no se relanzo"
+

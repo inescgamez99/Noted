@@ -66,6 +66,15 @@ MUTE_POLLS = 2
 MUTE_WINDOW_S = 10.0
 MUTE_GRACE_S = 8.0      # al arrancar, margen para que las salidas entreguen audio
 _LAST_SOUND = [time.monotonic()]   # ultima vez que la captura recogio sonido
+# Cada reinicio deja un hueco en el audio de los demas (~1 s con el worker armado,
+# 4-15 s en frio). Para que no entre en bucle (una salida que abre muda, un
+# Bluetooth que va y viene), el padre dice cuantas veces seguidas lo ha
+# relanzado ya (audio_recorder._wasapi_reader): con eso, la comprobacion de
+# captura muda se apaga, y un cambio de salidas solo reinicia si el worker
+# lleva RESTART_MIN_S vivo y el cambio sigue ahi (lo que tarda en volver a
+# armarse el worker de reserva, audio_recorder._LOOPBACK_REARM_DELAY).
+MUTE_MAX_RELAUNCHES = 2
+RESTART_MIN_S = 20.0
 
 
 _TRACES = [0]
@@ -280,12 +289,27 @@ def _describe_change(before, now) -> str:
     return ', '.join(parts) or 'cambio'
 
 
-def _watch_new_outputs(restart: threading.Event, stopping: threading.Event):
+def _relaunches_from(args) -> int:
+    """Cuantas veces seguidas se ha relanzado ya el worker: `relaunches=N` en la
+    orden del worker armado, o `--relaunches=N` al lanzarlo en frio."""
+    for a in args:
+        key, _, value = a.lstrip('-').partition('=')
+        if key == 'relaunches':
+            try:
+                return max(0, int(value))
+            except ValueError:
+                return 0
+    return 0
+
+
+def _watch_new_outputs(restart: threading.Event, stopping: threading.Event,
+                       relaunches: int = 0):
     """Pide reiniciar el worker si cambian las salidas de Windows respecto a
     las de cuando se enumeraron: una nueva, una que desaparece o un cambio de
     salida por defecto (ver CAMBIOS DE SALIDA en la cabecera). En su propia
     hebra con su COM: la principal es la de PortAudio y no se le toca el
-    apartamento."""
+    apartamento. Con relaunches, los limites de MUTE_MAX_RELAUNCHES y
+    RESTART_MIN_S."""
     try:
         import comtypes
         comtypes.CoInitialize()
@@ -296,14 +320,20 @@ def _watch_new_outputs(restart: threading.Event, stopping: threading.Event):
     if known is None:
         trace("vigilante de salidas no disponible: pycaw no responde")
         return
-    check = _MuteCheck(time.monotonic())
+    born = time.monotonic()
+    check = _MuteCheck(born) if relaunches < MUTE_MAX_RELAUNCHES else None
+    if check is None:
+        trace(f"relanzado {relaunches} veces seguidas: no se comprueba si la captura esta muda")
     while not stopping.wait(RESCAN_S):
         now = _active_outputs()
-        if now is not None and now != known:
+        # Recien relanzado, un cambio de salidas espera a RESTART_MIN_S (si sigue
+        # ahi, se reinicia); mientras, la captura muda se sigue comprobando.
+        wait = relaunches and time.monotonic() - born < RESTART_MIN_S
+        if now is not None and now != known and not wait:
             trace(f"{_describe_change(known, now)}: reinicio para volver a abrirlas")
             restart.set()
             return
-        if check.mute(_playing_peak()):
+        if check is not None and check.mute(_playing_peak()):
             trace("suena audio en Windows pero la captura esta muda: reinicio")
             restart.set()
             return
@@ -323,6 +353,7 @@ def main():
         fail(f"pyaudiowpatch no disponible: {e}")
     trace("pyaudiowpatch importado")
 
+    relaunches = _relaunches_from(sys.argv[1:])
     if '--standby' in sys.argv:
         # Worker "armado": el interprete y las librerias ya estan cargados, y
         # espera la orden del padre. Arrancar un Python nuevo al entrar en la
@@ -336,6 +367,7 @@ def main():
             orden = ''
         if not orden.strip().startswith('go'):
             os._exit(0)
+        relaunches = _relaunches_from(orden.split()[1:])
         trace("orden recibida")
 
     pa = pyaudio.PyAudio()
@@ -343,7 +375,7 @@ def main():
     # Justo despues de enumerar PortAudio: la foto del vigilante es la de ahora.
     restart = threading.Event()
     watch_stop = threading.Event()
-    threading.Thread(target=_watch_new_outputs, args=(restart, watch_stop),
+    threading.Thread(target=_watch_new_outputs, args=(restart, watch_stop, relaunches),
                      daemon=True, name="outputs-watch").start()
     candidates = _list_candidates(pa, pyaudio)
     trace(f"{len(candidates)} salida(s): " + ", ".join(f"'{c['name']}'" for c in candidates))
