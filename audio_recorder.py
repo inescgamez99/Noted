@@ -73,6 +73,10 @@ _LOOPBACK_MAX_WORKERS = 3
 _LOOPBACK_STANDBY_GRACE = 3.0
 # Tras usar el armado, el siguiente se arranca con la reunion ya en marcha.
 _LOOPBACK_REARM_DELAY = 20.0
+# Un worker que ha durado esto ya no es parte de una racha de reinicios: la
+# cuenta que se le pasa al siguiente (wasapi_loopback_worker.MUTE_MAX_RELAUNCHES)
+# vuelve a cero.
+_LOOPBACK_CALM_S = 300.0
 # Pasados los intentos iniciales se sigue reintentando cada tanto mientras dure
 # la grabacion: es mejor tener las voces de los demas desde el minuto 5 que no
 # tenerlas nunca.
@@ -312,6 +316,7 @@ class AudioRecorder:
         # El retraso que eso introduce se compensa con silencio al abrir su
         # fichero (ver _open_loop_writer), asi que no desalinea las voces.
         self.loopback_active = False
+        self._loop_relaunches = 0
         threading.Thread(target=self._start_loopback_async, args=(self._writer_abort,),
                          daemon=True, name='LoopbackInit').start()
 
@@ -831,8 +836,13 @@ class AudioRecorder:
 
     # ── workers de loopback ──────────────────────────────────────────────────
 
+    # Veces seguidas que se ha relanzado el worker en esta grabacion, y cuando
+    # empezo el que esta en uso (ver _LOOPBACK_CALM_S).
+    _loop_relaunches = 0
+    _loop_proc_t0 = 0.0
+
     @staticmethod
-    def _popen_loopback_worker(standby: bool = False) -> subprocess.Popen:
+    def _popen_loopback_worker(standby: bool = False, relaunches: int = 0) -> subprocess.Popen:
         # stderr capturado, no descartado: el worker explica ahí por qué no
         # pudo abrir el loopback y antes ese motivo se perdía, dejando el
         # fallo invisible en el log.
@@ -840,7 +850,8 @@ class AudioRecorder:
         _si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         _CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
         return subprocess.Popen(
-            [sys.executable, _LOOPBACK_WORKER] + (['--standby'] if standby else []),
+            [sys.executable, _LOOPBACK_WORKER] + (['--standby'] if standby else [])
+            + ([f'--relaunches={relaunches}'] if relaunches else []),
             stdin=subprocess.PIPE if standby else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -888,7 +899,8 @@ class AudioRecorder:
         try:
             if p.poll() is not None:
                 return None
-            p.stdin.write(b'go\n')
+            n = self._loop_relaunches
+            p.stdin.write(f'go relaunches={n}\n'.encode() if n else b'go\n')
             p.stdin.flush()
             p.stdin.close()
         except Exception:
@@ -951,7 +963,7 @@ class AudioRecorder:
             now = time.monotonic()
             if now >= next_cold and now < deadline and cold < _LOOPBACK_MAX_WORKERS:
                 try:
-                    launch(self._popen_loopback_worker())
+                    launch(self._popen_loopback_worker(relaunches=self._loop_relaunches))
                     pending += 1
                     cold += 1
                 except Exception as e:
@@ -1017,6 +1029,7 @@ class AudioRecorder:
                     self._loop_sr = sr
                     self._loop_ch = n_ch
                     self._loopback_proc = proc
+                    self._loop_proc_t0 = time.monotonic()
                     if resume and self._loop_q is not None:
                         self._resume_loop_writer()
                     else:
@@ -1129,7 +1142,11 @@ class AudioRecorder:
         abort = getattr(still, 'abort', None)
         if (abort is not None and still() and proc is self._loopback_proc
                 and not abort.is_set()):
-            log.warning("El worker de loopback terminó con la grabación en marcha; se relanza")
+            if time.monotonic() - self._loop_proc_t0 >= _LOOPBACK_CALM_S:
+                self._loop_relaunches = 0
+            self._loop_relaunches += 1
+            log.warning(f"El worker de loopback terminó con la grabación en marcha; se relanza "
+                        f"({self._loop_relaunches}.ª vez seguida)")
             self.loopback_active = False
             threading.Thread(target=self._start_loopback_async, args=(abort, True),
                              daemon=True, name='LoopbackResume').start()
