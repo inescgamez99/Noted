@@ -670,13 +670,21 @@ def _plain_text(text: str) -> str:
     return ' '.join(re.findall(r"\w+", text.lower()))
 
 
+def _says_words(near: str, phrase: str) -> bool:
+    """phrase aparece en near como palabras enteras y seguidas (los dos ya pasados
+    por _plain_text). Como subcadena, un "no" de quien graba era eco de "bueno" y
+    un "si", de "asi": se borraban sus respuestas cortas."""
+    return bool(phrase) and f' {phrase} ' in f' {near} '
+
+
 def _drop_mic_echo(mic_segments, loop_segments, window: float = 2.0):
     """Quita del micro las frases que en realidad son de los demás.
 
     En llamadas por altavoz el micro también capta a los demás, y esas frases ya
     están, limpias, en el track del loopback. Sin esto salían dos veces, una
     atribuida a quien graba. Una frase del micro es eco si en ±window segundos
-    los demás dijeron lo mismo (≥60 % de sus palabras con contenido). Lo que
+    los demás dijeron lo mismo: ≥60 % de sus palabras con contenido si tiene al
+    menos 3, o la frase entera, palabra por palabra, si es más corta. Lo que
     dice quien graba, aunque sea a la vez, tiene otro texto y se conserva.
     Segmentos: (inicio, fin, texto), como mic_done / loop_done.
     """
@@ -689,12 +697,12 @@ def _drop_mic_echo(mic_segments, loop_segments, window: float = 2.0):
                         if ls <= end + window and le >= start - window)
         if near:
             words = _content_words(text)
-            if len(words) >= 2:
+            if len(words) >= 3:
                 near_set = set(_content_words(near))
                 if sum(w in near_set for w in words) / len(words) >= 0.6:
                     dropped += 1
                     continue
-            elif _plain_text(text) and _plain_text(text) in _plain_text(near):
+            elif _says_words(_plain_text(near), _plain_text(text)):
                 dropped += 1
                 continue
         kept.append(seg)
