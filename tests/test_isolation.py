@@ -83,17 +83,19 @@ def test_un_temporizador_que_sobrevive_a_su_test_se_cancela(pytester):
             tray._schedule_finalize(sesion)
             assert sesion['timer'].is_alive()
     ''')
-    antes = set(threading.enumerate())
+    def cierres_programados():
+        # Solo los del cierre: un hilo de otro test podria arrancar un Timer suyo.
+        return [t for t in threading.enumerate() if isinstance(t, threading.Timer)
+                and getattr(t.function, '__name__', '') == '_finalize_session']
+
     try:
         resultado = pytester.runpytest_inprocess('-p', 'conftest', '-p', 'no:cacheprovider')
 
         resultado.assert_outcomes(passed=1)
-        vivos = [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t not in antes]
-        assert vivos == [], "el cierre de la reunion sigue programado tras acabar su test"
+        assert cierres_programados() == [], "el cierre de la reunion sigue programado tras acabar su test"
     finally:
-        for t in threading.enumerate():
-            if isinstance(t, threading.Timer) and t not in antes:
-                t.cancel()
+        for t in cierres_programados():
+            t.cancel()
 
 
 def test_tasks_store_no_escribe_en_el_tablero_real(tr_dirs):
