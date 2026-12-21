@@ -293,6 +293,15 @@ def sin_cambiar_la_prioridad(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def sin_crash_log(monkeypatch):
+    """Los tests que arrancan main.main() no encienden faulthandler: escribiria un
+    crash.log y le quitaria a pytest el suyo para el resto de la bateria. Los
+    tests de crash.log usan la funcion real (test_crash_log.REAL_ENABLE)."""
+    import main
+    monkeypatch.setattr(main, '_enable_crash_log', lambda *_a, **_k: True)
+
+
+@pytest.fixture(autouse=True)
 def cierre_sin_errores_ocultos(caplog):
     """Un error dentro de _finalize_session vuelve a ser un fallo del test.
 

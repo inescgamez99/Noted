@@ -15,6 +15,9 @@ import pytest
 import audio_recorder as ar
 from audio_recorder import AudioRecorder
 
+# El de verdad: fake_sd lo anula en todos los tests de este fichero.
+REAL_REFRESH = AudioRecorder._refresh_portaudio
+
 
 class FakeStream:
     instances: list = []
@@ -184,3 +187,71 @@ def test_reabrir_tras_parar_no_deja_un_stream_huerfano(rec, fake_sd):
     rec._recording = False
     assert not rec._reopen_mic()
     assert len(fake_sd.instances) == 1
+
+
+# ── PortAudio no se reinicia a mitad de un cierre ────────────────────────────
+
+@pytest.fixture
+def portaudio(monkeypatch):
+    """El _refresh_portaudio de verdad (fake_sd lo anula), con un PortAudio falso
+    que apunta cada reinicio."""
+    reinicios = []
+    monkeypatch.setattr(AudioRecorder, '_refresh_portaudio', REAL_REFRESH)
+    monkeypatch.setattr(ar.sd, '_terminate', lambda: reinicios.append('terminate'))
+    monkeypatch.setattr(ar.sd, '_initialize', lambda: reinicios.append('initialize'))
+    monkeypatch.setattr(ar, '_MIC_CLOSE_WAIT', 0.05)
+    return reinicios
+
+
+def test_no_se_reinicia_portaudio_mientras_el_micro_muerto_se_cierra(rec, fake_sd, portaudio, caplog):
+    """EL CASO (18/12/2026): el Jabra se cayo en una llamada; al reabrir, el cierre
+    del micro muerto se quedo dentro de PortAudio, se reinicio PortAudio igual y
+    Noted murio en ntdll (0xC0000005). Se perdio el final de la reunion."""
+    FakeStream.stop_delay = 0.6                     # el cierre se bloquea
+    rec._open_mic_stream()
+    viejo = rec._stream
+    assert rec._reopen_mic(), "abre otro micro con la lista de dispositivos que hay"
+    assert portaudio == [] and not viejo.closed
+    FakeStream.stop_delay = 0.0                     # los cierres siguientes, rapidos
+    assert rec._reopen_mic()
+    assert portaudio == [], "un cierre anterior sigue bloqueado: tampoco"
+    assert caplog.text.count('sigue cerrándose') == 1, "se avisa una vez, no en cada intento"
+
+
+def test_cuando_el_cierre_termina_el_siguiente_intento_si_refresca(rec, fake_sd, portaudio):
+    FakeStream.stop_delay = 0.3
+    rec._open_mic_stream()
+    viejo = rec._stream
+    rec._reopen_mic()
+    FakeStream.stop_delay = 0.0
+    for hilo in rec._mic_closers:                   # el hilo, no solo viejo.closed
+        hilo.join(5)
+    assert viejo.closed
+    assert rec._reopen_mic()
+    assert portaudio == ['terminate', 'initialize']
+
+
+def test_mientras_stereo_mix_crea_su_stream_no_se_reinicia_portaudio(rec, fake_sd, portaudio, monkeypatch):
+    """Revision del 18/12/2026: Stereo Mix crea su stream en otro hilo y lo apunta
+    despues; un reinicio en medio liberaria el stream recien creado."""
+    vistos = []
+
+    def abriendo(self, still=None):
+        vistos.append(self._stereo_opening)
+        self._refresh_portaudio()                   # el vigilante, justo en ese momento
+        return False
+
+    monkeypatch.setattr(AudioRecorder, '_open_stereo_mix', abriendo)
+    assert rec._start_stereo_mix_loopback() is False
+    assert vistos == [True] and portaudio == []
+    assert rec._stereo_opening is False, "la marca se quita al terminar"
+    rec._refresh_portaudio()
+    assert portaudio == ['terminate', 'initialize']
+
+
+def test_con_cierres_rapidos_se_refresca_como_siempre(rec, fake_sd, portaudio):
+    """Tras un cambio de auriculares el "por defecto" sigue siendo el anterior
+    hasta reiniciar PortAudio: el caso normal no cambia."""
+    rec._open_mic_stream()
+    assert rec._reopen_mic()
+    assert portaudio == ['terminate', 'initialize']

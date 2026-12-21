@@ -93,8 +93,16 @@ _MIC_STALL_SECONDS = 2.0      # sin callbacks: el stream está muerto
 _MIC_SILENT_SECONDS = 15.0    # solo ceros digitales: el dispositivo ya no entrega señal
 _MIC_SILENT_RETRY = 30.0      # entre reaperturas por silencio (puede ser mute de hardware)
 _MIC_RETRY_WAIT = 2.0         # entre intentos mientras no hay micrófono
+_MIC_CLOSE_WAIT = 3.0         # lo que se espera al cierre del micro muerto antes de abrir otro
+_PA_REFRESH_LOG_EVERY = 60.0  # el aviso de "reiniciando PortAudio", como mucho cada minuto
+# Las llamadas a PortAudio de este proceso que abren streams o lo reinician, una
+# a una: reiniciarlo (sd._terminate) libera los streams abiertos, tambien el que
+# otro hilo esta creando en ese momento (ver _refresh_portaudio).
+_PA_LOCK = threading.RLock()
 # Cada cuanto se mira si Teams ha cambiado de micro (ver _follow_teams_mic).
 _MIC_FOLLOW_S = 5.0
+# _reopen_mic sin stream visto: reabre sin comprobar si otro hilo ya lo hizo.
+_ANY_STREAM = object()
 _MIC_WARN_AFTER = 6.0         # sin micrófono tanto tiempo: avisar al usuario
 # Un dispositivo muerto no entrega ceros exactos sino ±1-2 LSB de 16 bits
 # (~3e-5 a 6e-5): en la prueba del 28/10 el micro estuvo así 25 s y con el
@@ -196,6 +204,12 @@ class AudioRecorder:
         # Estado de la vigilancia del micrófono (ver _mic_watchdog).
         self._mic_lock = threading.Lock()        # contadores que toca el callback
         self._mic_swap_lock = threading.Lock()   # serializa reabrir/cerrar el stream
+        # Los hilos que cierran micros anteriores al reabrir (ver _refresh_portaudio).
+        self._mic_closers: list[threading.Thread] = []
+        self._mic_closer_warned = False
+        self._pa_refresh_logged = 0.0
+        # Stereo Mix creando su stream: hasta que lo apunta, no se reinicia PortAudio.
+        self._stereo_opening = False
         self._mic_last_cb: float = 0.0
         self._mic_last_loud: float = 0.0
         self._mic_samples: int = 0
@@ -304,7 +318,8 @@ class AudioRecorder:
             daemon=True, name='MicWatchdog',
         )
         self._mic_watch.start()
-        threading.Thread(target=self._follow_teams_mic, daemon=True, name='MicFollow').start()
+        threading.Thread(target=self._follow_teams_mic, args=(self._mic_watch_stop,),
+                         daemon=True, name='MicFollow').start()
 
         # _recording ya se puso en start(), bajo el lock.
 
@@ -413,33 +428,55 @@ class AudioRecorder:
         log.info(f"Micro de Teams: {self._mic_name or 'no detectado, se usa el predeterminado'}")
 
     def _teams_mic_index(self):
-        """Indice PortAudio del micro que usa Teams (p.ej. los AirPods), o None."""
+        """Indice PortAudio del micro que usa Teams (p.ej. los AirPods), o None.
+        Bajo _PA_LOCK, como todo lo que lee la lista de PortAudio: si otro hilo la
+        reinicia a la vez (_refresh_portaudio), la libera mientras se lee, que es
+        como se cayo Noted el 18/12/2026."""
         if not self._mic_name:
             return None
         try:
             from mic_select import input_device_index
-            return input_device_index(self._mic_name)
+            with _PA_LOCK:
+                return input_device_index(self._mic_name)
         except Exception as e:
             log.debug(f"No se pudo buscar el micro de Teams: {e}")
             return None
 
-    def _follow_teams_mic(self):
+    def _follow_teams_mic(self, stop: threading.Event | None = None):
         """Si Teams cambia de micro a mitad de llamada (p.ej. se conectan los
-        AirPods), la grabacion se cambia con el. Ver mic_select.py."""
+        AirPods), la grabacion se cambia con el. Ver mic_select.py.
+
+        Mira hasta que se pare SU grabacion (stop: el _mic_watch_stop de la que lo
+        lanzo); con `while self._recording`, una grabacion nueva antes de 5 s dejaba
+        dos vigilantes. Si el micro que se graba ya es el de Teams (p.ej. al saberse
+        por primera vez cual usa), solo apunta el nombre: reabrir cortaba 0,5-2 s de
+        voz para volver al mismo dispositivo."""
         from mic_select import teams_capture_device
-        while self._recording:
-            time.sleep(_MIC_FOLLOW_S)
+        stop = stop or self._mic_watch_stop
+        while not stop.wait(_MIC_FOLLOW_S):
             if not self._recording:
                 break
             try:
                 name = teams_capture_device()
             except Exception:
                 continue
-            if name and name != self._mic_name:
-                old, self._mic_name = self._mic_name, name
-                log.info(f"Teams cambio de micro: '{old or 'predeterminado'}' -> '{name}'")
-                # _reopen_mic rellena el hueco con silencio y abre primero el de Teams.
-                self._reopen_mic()
+            if stop.is_set():
+                break               # mientras se preguntaba, su grabacion paro
+            if not name or name == self._mic_name:
+                continue
+            old, self._mic_name = self._mic_name, name
+            current = self._stream
+            if self._recording_on(self._teams_mic_index()):
+                log.info(f"Teams usa '{name}', que ya es el micro que se graba")
+                continue
+            log.info(f"Teams cambio de micro: '{old or 'predeterminado'}' -> '{name}'")
+            # _reopen_mic rellena el hueco con silencio y abre primero el de Teams.
+            self._reopen_mic(current)
+
+    def _recording_on(self, dev) -> bool:
+        """El stream del micro abierto ahora es el del dispositivo `dev`."""
+        stream = self._stream
+        return dev is not None and stream is not None and getattr(stream, 'device', None) == dev
 
     def _mic_cb(self, indata, frames, time_info, status):
         # Solo encolar: PortAudio invoca este callback en un hilo de tiempo real
@@ -478,54 +515,76 @@ class AudioRecorder:
         return cands
 
     def _open_mic_stream(self) -> bool:
-        last = None
-        cands = self._mic_candidates()
-        teams_dev = self._teams_mic_index()
-        if teams_dev is not None:
-            cands = [teams_dev] + [c for c in cands if c != teams_dev]
-        for dev in cands:
-            stream = None
-            try:
-                stream = sd.InputStream(
-                    samplerate=SAMPLE_RATE, channels=1, dtype='float32',
-                    blocksize=int(SAMPLE_RATE * 0.1), device=dev,
-                    callback=self._mic_cb,
-                )
-                stream.start()
-            except Exception as e:
-                last = e
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
-                continue
-            now = time.monotonic()
-            with self._mic_lock:
-                self._mic_last_cb = now
-                self._mic_last_loud = now
-            self._stream = stream
-            try:
-                name = sd.query_devices(stream.device)['name']
-            except Exception:
-                name = str(dev)
-            log.info(f"Micrófono abierto: {name}")
-            return True
-        self._mic_error = str(last) if last else 'no hay dispositivos de entrada'
-        return False
+        with _PA_LOCK:
+            last = None
+            cands = self._mic_candidates()
+            teams_dev = self._teams_mic_index()
+            if teams_dev is not None:
+                cands = [teams_dev] + [c for c in cands if c != teams_dev]
+            for dev in cands:
+                stream = None
+                try:
+                    stream = sd.InputStream(
+                        samplerate=SAMPLE_RATE, channels=1, dtype='float32',
+                        blocksize=int(SAMPLE_RATE * 0.1), device=dev,
+                        callback=self._mic_cb,
+                    )
+                    stream.start()
+                except Exception as e:
+                    last = e
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                    continue
+                now = time.monotonic()
+                with self._mic_lock:
+                    self._mic_last_cb = now
+                    self._mic_last_loud = now
+                self._stream = stream
+                try:
+                    name = sd.query_devices(stream.device)['name']
+                except Exception:
+                    name = str(dev)
+                log.info(f"Micrófono abierto: {name}")
+                return True
+            self._mic_error = str(last) if last else 'no hay dispositivos de entrada'
+            return False
 
     def _refresh_portaudio(self):
         """PortAudio guarda la lista de dispositivos del momento en que arrancó.
         Tras un cambio de auriculares el "por defecto" sigue apuntando al
         anterior hasta reiniciarlo. No se hace si el loopback por Stereo Mix
-        tiene un stream abierto, porque se lo llevaría por delante."""
-        if self._stereo_stream is not None:
-            return
-        try:
-            sd._terminate()
-            sd._initialize()
-        except Exception as e:
-            log.warning(f"No se pudo refrescar la lista de dispositivos de audio: {e}")
+        tiene un stream abierto, porque se lo llevaría por delante.
+
+        Tampoco mientras el micro anterior se sigue cerrando (_reopen_mic): un
+        dispositivo muerto puede bloquear su cierre dentro de PortAudio, y
+        destruir PortAudio a mitad de ese cierre rompe el proceso. EL CASO
+        (18/12/2026): el Jabra se cayó en una llamada, Noted reabrió el micro y
+        murió en ntdll (0xC0000005) sin una línea más en el log; se perdió el
+        final de la reunión. Se abre con la lista de dispositivos que hay, y se
+        refresca en el siguiente intento, cuando el cierre haya terminado.
+        Ni mientras Stereo Mix crea su stream y aun no lo ha apuntado."""
+        with _PA_LOCK:
+            if self._stereo_stream is not None or self._stereo_opening:
+                return
+            if any(t.is_alive() for t in tuple(self._mic_closers)):
+                if not self._mic_closer_warned:
+                    self._mic_closer_warned = True
+                    log.warning("El micrófono anterior sigue cerrándose: no se reinicia PortAudio "
+                                "hasta que termine (se abre con la lista de dispositivos actual)")
+                return
+            self._mic_closer_warned = False
+            now = time.monotonic()
+            if now - self._pa_refresh_logged >= _PA_REFRESH_LOG_EVERY:
+                self._pa_refresh_logged = now
+                log.info("Reiniciando PortAudio para ver los dispositivos de audio actuales")
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as e:
+                log.warning(f"No se pudo refrescar la lista de dispositivos de audio: {e}")
 
     def _mic_pad_to_now(self):
         """Rellena con silencio lo que falta del micrófono respecto al reloj,
@@ -540,10 +599,16 @@ class AudioRecorder:
             self._mic_samples += deficit
         q.put(np.zeros(deficit, dtype=np.float32))
 
-    def _reopen_mic(self) -> bool:
+    def _reopen_mic(self, judged=_ANY_STREAM) -> bool:
+        """Cierra el micro y abre otro. judged: el stream que quien llama vio fallar
+        (el vigilante) o quiso cambiar (el seguimiento del micro de Teams). Si al
+        tomar el lock ya es otro, otro hilo lo reabrio entretanto: no se cierra el
+        recien abierto (era un segundo hueco y un segundo reinicio de PortAudio)."""
         with self._mic_swap_lock:
             if not self._recording:
                 return False
+            if judged is not _ANY_STREAM and self._stream is not judged:
+                return self._stream is not None
             old, self._stream = self._stream, None
             if old is not None:
                 # Cerrar un dispositivo que ya murió puede bloquearse: en un hilo
@@ -556,7 +621,10 @@ class AudioRecorder:
                         pass
                 closer = threading.Thread(target=_close, daemon=True, name='MicClose')
                 closer.start()
-                closer.join(timeout=3)
+                closer.join(timeout=_MIC_CLOSE_WAIT)
+                # Solo aqui, bajo _mic_swap_lock, se cambia la lista; _refresh_portaudio
+                # solo la lee (tambien se llama al empezar a grabar, sin este lock).
+                self._mic_closers = [t for t in self._mic_closers if t.is_alive()] + [closer]
             self._refresh_portaudio()
             self._mic_pad_to_now()
             return self._open_mic_stream()
@@ -572,11 +640,12 @@ class AudioRecorder:
             if not self._recording:
                 return
             now = time.monotonic()
+            stream = self._stream
             with self._mic_lock:
                 since_cb = now - self._mic_last_cb
                 since_loud = now - self._mic_last_loud
             reason = None
-            if self._stream is None:
+            if stream is None:
                 reason = f"sin stream ({self._mic_error})"
             elif since_cb > _MIC_STALL_SECONDS:
                 reason = f"sin datos desde hace {since_cb:.0f}s"
@@ -594,7 +663,7 @@ class AudioRecorder:
             if now < next_try:
                 continue
             next_try = now + _MIC_RETRY_WAIT
-            if self._reopen_mic():
+            if self._reopen_mic(stream):
                 outage_since, warned = None, False
                 log.info("Micrófono reabierto")
                 continue
@@ -1214,9 +1283,23 @@ class AudioRecorder:
         return out
 
     def _start_stereo_mix_loopback(self, still=None) -> bool:
+        # Hasta apuntar el stream en _stereo_stream, _refresh_portaudio no reinicia
+        # PortAudio: se llevaria por delante el stream recien creado. Una marca y no
+        # _PA_LOCK de principio a fin, porque el stream se apunta bajo _start_lock, y
+        # _refresh_portaudio se llama con _start_lock tomado (orden: _start_lock,
+        # luego _PA_LOCK).
+        with _PA_LOCK:
+            self._stereo_opening = True
+        try:
+            return self._open_stereo_mix(still)
+        finally:
+            self._stereo_opening = False
+
+    def _open_stereo_mix(self, still=None) -> bool:
         keywords = ('stereo mix', 'mezcla estereo', 'what u hear', 'wave out mix', 'loopback')
         try:
-            devices = sd.query_devices()
+            with _PA_LOCK:
+                devices = sd.query_devices()
             for i, dev in enumerate(devices):
                 name = dev['name'].lower()
                 if dev['max_input_channels'] > 0 and any(k in name for k in keywords):
@@ -1232,10 +1315,11 @@ class AudioRecorder:
                     # grabacion ya termino, el reintento escribia un .part nuevo
                     # despues de que la limpieza hubiera corrido: 824 KB de ceros
                     # el 22/09/2026.
-                    stream = sd.InputStream(
-                        device=i, samplerate=SAMPLE_RATE, channels=1,
-                        dtype='float32', blocksize=int(SAMPLE_RATE * 0.1), callback=cb,
-                    )
+                    with _PA_LOCK:
+                        stream = sd.InputStream(
+                            device=i, samplerate=SAMPLE_RATE, channels=1,
+                            dtype='float32', blocksize=int(SAMPLE_RATE * 0.1), callback=cb,
+                        )
                     # Bajo el lock de start()/stop(), como en el WASAPI, y en una
                     # variable local hasta saberlo: si la grabación ya no es la
                     # que lo pidió, no se toca nada suyo (ni el stream, ni su
@@ -1248,7 +1332,8 @@ class AudioRecorder:
                         self._loop_ch = 1
                         self._stereo_stream = stream
                         self._open_loop_writer()
-                        stream.start()
+                        with _PA_LOCK:
+                            stream.start()
                     log.info(f"Stereo Mix loopback: {dev['name']}")
                     return True
         except Exception as e:
