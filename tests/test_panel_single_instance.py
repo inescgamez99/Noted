@@ -76,11 +76,13 @@ def test_con_un_panel_abierto_se_le_manda_la_ruta_y_solo_se_trae_delante_si_se_p
     """focus=False (77140da): al terminar las minutas, la ruta va al panel ya
     abierto pero no se le pone delante de lo que se este haciendo."""
     import os
+
+    from conftest import REAL_OPEN_APP
     vistas = []
     monkeypatch.setattr(aw, '_focus_existing_window', lambda: vistas.append(1))
     (aw.PROJECT_DIR / '.app_window.pid').write_text(str(os.getpid()), encoding='utf-8')
 
-    aw.open_app('C:/minutes/20261026_0900_Comite.md', focus=focus)
+    REAL_OPEN_APP('C:/minutes/20261026_0900_Comite.md', focus=focus)
 
     assert (aw.PROJECT_DIR / '.app_navigate.txt').read_text(encoding='utf-8') == 'C:/minutes/20261026_0900_Comite.md'
     assert vistas == enfocadas
